@@ -5,13 +5,14 @@ import Foundation
 enum ParakeetModel: String, CaseIterable, Identifiable, Sendable {
     case v3
     case ultra
+    case fluidPro
 
     var id: String { rawValue }
 
     var version: AsrModelVersion {
         switch self {
         case .v3: return .v3
-        case .ultra: return .ultra
+        case .ultra, .fluidPro: return .ultra
         }
     }
 
@@ -19,6 +20,7 @@ enum ParakeetModel: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .v3: return "Parakeet TDT 0.6B v3 (~480 MB)"
         case .ultra: return "Parakeet Ultra (~620 MB)"
+        case .fluidPro: return "Fluid Speech Pro (~650 MB)"
         }
     }
 
@@ -27,7 +29,26 @@ enum ParakeetModel: String, CaseIterable, Identifiable, Sendable {
     }
 
     var isDownloaded: Bool {
-        AsrModels.modelsExist(at: cacheDirectory, version: version)
+        switch self {
+        case .fluidPro: return FluidSpeechPro.isDownloaded
+        default: return AsrModels.modelsExist(at: cacheDirectory, version: version)
+        }
+    }
+
+    /// Downloads the model if needed and loads it.
+    func downloadAndLoad(progress: @escaping @Sendable (Double) -> Void) async throws -> AsrModels {
+        switch self {
+        case .fluidPro:
+            if !FluidSpeechPro.isDownloaded {
+                try await FluidSpeechPro.download(progress: progress)
+            }
+            return try await FluidSpeechPro.loadModels()
+        default:
+            return try await AsrModels.downloadAndLoad(
+                version: version,
+                progressHandler: { progress($0.fractionCompleted) }
+            )
+        }
     }
 }
 
@@ -85,16 +106,13 @@ final class ParakeetEngine: ObservableObject {
         loadingModel = model
 
         let task = Task<AsrManager, Error> {
-            let models = try await AsrModels.downloadAndLoad(
-                version: model.version,
-                progressHandler: { progress in
-                    Task { @MainActor in
-                        let engine = ParakeetEngine.shared
-                        guard engine.loadID == id else { return }
-                        engine.downloadProgress = progress.fractionCompleted
-                    }
+            let models = try await model.downloadAndLoad { fraction in
+                Task { @MainActor in
+                    let engine = ParakeetEngine.shared
+                    guard engine.loadID == id else { return }
+                    engine.downloadProgress = fraction
                 }
-            )
+            }
             let manager = AsrManager(config: .default)
             try await manager.loadModels(models)
             // Runs on the main actor: install only if this load is current.

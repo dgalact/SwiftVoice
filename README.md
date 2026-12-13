@@ -28,7 +28,7 @@ Audio recording and speech recognition take place entirely on your Mac. SwiftVoi
 
 ## ✨ Features
 
-- **Parakeet engine (default)**: NVIDIA Parakeet TDT 0.6B v3 / Ultra via [FluidAudio](https://github.com/FluidInference/FluidAudio) runs on the Apple Neural Engine and stays loaded between dictations, so a phrase is recognized in tens of milliseconds. 25 European languages including Russian, Ukrainian and English; whisper.cpp stays available as an alternative engine and is still used for system-audio Live Text and file transcription.
+- **Parakeet engine (default)**: NVIDIA Parakeet TDT 0.6B v3 / Ultra, or [Fluid Speech Pro](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-coreml) by FluidVoice Labs (CC BY 4.0, a more accurate Parakeet v3 fine-tune), via [FluidAudio](https://github.com/FluidInference/FluidAudio) runs on the Apple Neural Engine and stays loaded between dictations, so a phrase is recognized in tens of milliseconds. 25 European languages including Russian, Ukrainian and English; whisper.cpp stays available as an alternative engine and is still used for system-audio Live Text and file transcription.
 - **Fixed dictation language**: Auto, Russian, Ukrainian or English, to avoid Russian/Ukrainian mix-ups on short phrases.
 - **Clipboard paste insertion**: Text is pasted with ⌘V and your previous clipboard is restored (character typing remains available as an option).
 - **Text cleanup**: Hesitations (um, uh, э) and accidental repeats are removed. Optional AI cleanup with the on-device Apple Intelligence model also drops fillers and fixes punctuation; its output is accepted only if it keeps your words and language, otherwise the original text is used.

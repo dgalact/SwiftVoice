@@ -399,6 +399,11 @@ private struct RecognitionSettingsView: View {
                     Text(loc.string("hint_parakeet"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if selectedParakeetModel == .fluidPro {
+                        Text(loc.string("hint_fluid_speech_pro"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 } else {
                     LabeledContent("whisper.cpp") {
                         Text("v1.9.2 · \(loc.string("engine_bundled"))")

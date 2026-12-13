@@ -655,6 +655,11 @@ final class LocalizationManager: ObservableObject, @unchecked Sendable {
             "ru": "Модель Parakeet",
             "uk": "Модель Parakeet"
         ],
+        "hint_fluid_speech_pro": [
+            "en": "Fluid Speech Pro by FluidVoice Labs, CC BY 4.0: Parakeet v3 fine-tuned for higher accuracy. A fixed dictation language does not filter its output, and the dictionary is applied only as replacements after recognition.",
+            "ru": "Fluid Speech Pro от FluidVoice Labs, лицензия CC BY 4.0: Parakeet v3, дообученный для большей точности. Выбранный язык диктовки не фильтрует результат, а словарь применяется только заменами после распознавания.",
+            "uk": "Fluid Speech Pro від FluidVoice Labs, ліцензія CC BY 4.0: Parakeet v3, донавчений для більшої точності. Вибрана мова диктування не фільтрує результат, а словник застосовується лише замінами після розпізнавання."
+        ],
         "hint_parakeet": [
             "en": "Parakeet runs on the Apple Neural Engine and stays loaded between dictations. Supports 25 European languages including Russian, Ukrainian and English.",
             "ru": "Parakeet работает на Apple Neural Engine и остаётся загруженным между диктовками. Поддерживает 25 европейских языков, включая русский, украинский и английский.",
