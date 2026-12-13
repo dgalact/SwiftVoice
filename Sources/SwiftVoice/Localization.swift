@@ -735,6 +735,16 @@ final class LocalizationManager: ObservableObject, @unchecked Sendable {
             "ru": "Убирает из записи музыку и видео из динамиков Mac, но запись начинается через 2–4 с после нажатия.",
             "uk": "Прибирає із запису музику та відео з динаміків Mac, але запис починається через 2–4 с після натискання."
         ],
+        "lbl_keep_last_recording": [
+            "en": "Keep last recording for diagnostics",
+            "ru": "Сохранять последнюю запись для диагностики",
+            "uk": "Зберігати останній запис для діагностики"
+        ],
+        "hint_keep_last_recording": [
+            "en": "Saves the last dictation as latest.wav in ~/Library/Application Support/SwiftVoice. Off: recordings are deleted right after recognition.",
+            "ru": "Сохраняет последнюю диктовку как latest.wav в ~/Library/Application Support/SwiftVoice. Выключено: записи удаляются сразу после распознавания.",
+            "uk": "Зберігає останню диктовку як latest.wav у ~/Library/Application Support/SwiftVoice. Вимкнено: записи видаляються одразу після розпізнавання."
+        ],
         "lbl_live_preview": [
             "en": "Show text while speaking",
             "ru": "Показывать текст во время речи",

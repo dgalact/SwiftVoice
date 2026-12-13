@@ -11,6 +11,9 @@ enum TextInjector {
         guard AXIsProcessTrusted() else {
             throw DictationError.accessibilityPermissionMissing
         }
+        // Modifiers still held from the hotkey (⌥, ⌘…) would turn ⌘V into
+        // ⌥⌘V or change typed characters.
+        await waitForModifierRelease()
         switch DictationSettings.insertionMode {
         case .type:
             type(text)
@@ -19,9 +22,33 @@ enum TextInjector {
         }
     }
 
+    private static func waitForModifierRelease(timeout: Duration = .seconds(1)) async {
+        let modifiers: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift, .maskSecondaryFn]
+        let deadline = ContinuousClock.now + timeout
+        while !CGEventSource.flagsState(.hidSystemState).intersection(modifiers).isEmpty,
+              ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
     private static func paste(_ text: String, restoreClipboard: Bool) async {
         let pasteboard = NSPasteboard.general
-        let saved = restoreClipboard ? snapshot(pasteboard) : nil
+        var saved: [NSPasteboardItem]?
+        if restoreClipboard {
+            guard let snapshot = await snapshot(pasteboard) else {
+                // The clipboard cannot be copied back faithfully (too large,
+                // too slow, or promised data): type instead and leave it alone.
+                type(text)
+                return
+            }
+            saved = snapshot.map { item in
+                let copy = NSPasteboardItem()
+                for (type, data) in item {
+                    copy.setData(data, forType: type)
+                }
+                return copy
+            }
+        }
 
         // Local to this Mac: dictated text is not sent to other devices via
         // Universal Clipboard.
@@ -55,20 +82,41 @@ enum TextInjector {
         }
     }
 
-    /// Copies the current clipboard. Items that expose no data (for example
-    /// unresolved file promises) are skipped instead of restored empty.
-    private static func snapshot(_ pasteboard: NSPasteboard) -> [NSPasteboardItem] {
-        (pasteboard.pasteboardItems ?? []).compactMap { original in
-            let copy = NSPasteboardItem()
-            var hasData = false
-            for type in original.types {
-                if let data = original.data(forType: type) {
-                    copy.setData(data, forType: type)
-                    hasData = true
+    private typealias ItemSnapshot = [(NSPasteboard.PasteboardType, Data)]
+
+    /// Copies the current clipboard off the main thread, since reading lazily
+    /// provided data (a Keynote slide, a large image) can take long. Returns
+    /// nil when it cannot be restored as it was: an item without data (file
+    /// promise), more than 32 MB, or longer than 1 s. An empty clipboard gives
+    /// an empty array.
+    private static func snapshot(_ pasteboard: NSPasteboard) async -> [ItemSnapshot]? {
+        let changeCount = pasteboard.changeCount
+        let reader = Task.detached(priority: .userInitiated) { () -> [ItemSnapshot]? in
+            let limit = 32 << 20
+            var total = 0
+            var items: [ItemSnapshot] = []
+            for original in NSPasteboard.general.pasteboardItems ?? [] {
+                var item: ItemSnapshot = []
+                for type in original.types {
+                    guard !Task.isCancelled else { return nil }
+                    guard let data = original.data(forType: type) else { continue }
+                    total += data.count
+                    guard total <= limit else { return nil }
+                    item.append((type, data))
                 }
+                guard !item.isEmpty else { return nil }
+                items.append(item)
             }
-            return hasData ? copy : nil
+            return items
         }
+        let timeout = Task.detached {
+            try? await Task.sleep(for: .seconds(1))
+            reader.cancel()
+        }
+        let result = await reader.value
+        timeout.cancel()
+        guard pasteboard.changeCount == changeCount else { return nil }
+        return result
     }
 
     private static func postCommandV() {
@@ -121,23 +169,37 @@ enum TextInjector {
     }
 
     private static func type(_ text: String) {
-        let source = CGEventSource(stateID: .combinedSessionState)
-        let utf16 = Array(text.utf16)
-        let chunkSize = 20
-
-        for start in stride(from: 0, to: utf16.count, by: chunkSize) {
-            let end = min(start + chunkSize, utf16.count)
-            var chunk = Array(utf16[start..<end])
+        // Private state: held physical modifiers do not leak into the events.
+        let source = CGEventSource(stateID: .privateState)
+        for var chunk in chunks(of: text, maxUTF16: 20) {
             guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
                   let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
             else {
                 continue
             }
-
+            keyDown.flags = []
+            keyUp.flags = []
             keyDown.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
             keyUp.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
             keyDown.post(tap: .cghidEventTap)
             keyUp.post(tap: .cghidEventTap)
         }
+    }
+
+    /// Splits text into UTF-16 runs of at most `maxUTF16` units without
+    /// cutting a character (emoji, surrogate pairs, combining marks) in half.
+    static func chunks(of text: String, maxUTF16: Int) -> [[UniChar]] {
+        var result: [[UniChar]] = []
+        var current: [UniChar] = []
+        for character in text {
+            let units = Array(String(character).utf16)
+            if !current.isEmpty, current.count + units.count > maxUTF16 {
+                result.append(current)
+                current = []
+            }
+            current.append(contentsOf: units)
+        }
+        if !current.isEmpty { result.append(current) }
+        return result
     }
 }

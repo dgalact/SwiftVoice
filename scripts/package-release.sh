@@ -31,7 +31,8 @@ ditto -c -k --sequesterRsrc --keepParent "$app_dir" "$archive_path"
   shasum -a 256 "$archive_name" > "$archive_name.sha256"
 )
 
-verification_dir=$(mktemp -d /tmp/swiftvoice-release-verify.XXXXXX)
+verification_dir=$(mktemp -d "${TMPDIR:-/tmp}/swiftvoice-release-verify.XXXXXX")
+trap 'rm -rf "$verification_dir"' EXIT
 ditto -x -k "$archive_path" "$verification_dir"
 verified_app="$verification_dir/SwiftVoice.app"
 codesign --verify --deep --strict "$verified_app"

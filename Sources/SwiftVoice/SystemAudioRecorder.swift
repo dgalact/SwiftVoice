@@ -7,8 +7,10 @@ import Foundation
 final class SystemAudioRecorder {
     private var stream: SCStream?
     private var output: SystemAudioCaptureOutput?
-    private var startTime: Date?
     private(set) var isRecording = false
+    /// Chunks handed to `onChunk` in the current or last session, including
+    /// the final one written during `stop()`.
+    private(set) var emittedChunkCount = 0
 
     func start(onChunk: @escaping @Sendable (URL) -> Void) async throws {
         guard !isRecording else { return }
@@ -21,10 +23,8 @@ final class SystemAudioRecorder {
             throw SystemAudioRecordingError.noDisplay
         }
 
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("swiftvoice-system-\(UUID().uuidString)")
-            .appendingPathExtension("m4a")
-        let captureOutput = try SystemAudioCaptureOutput(url: url, onChunk: onChunk)
+        emittedChunkCount = 0
+        let captureOutput = SystemAudioCaptureOutput(onChunk: onChunk)
         let filter = SCContentFilter(
             display: display,
             excludingApplications: [],
@@ -48,31 +48,39 @@ final class SystemAudioRecorder {
 
         self.stream = stream
         self.output = captureOutput
-        self.startTime = Date()
         self.isRecording = true
     }
 
-    func stop() async throws -> Recording? {
-        guard isRecording, let stream, let output else { return nil }
+    /// Stops capture and flushes the last chunk. Returns false when no audio
+    /// arrived at all. State is reset even when stopping fails.
+    @discardableResult
+    func stop() async throws -> Bool {
+        guard isRecording, let stream, let output else { return false }
         isRecording = false
-        let duration = startTime.map { Date().timeIntervalSince($0) } ?? 0
-
-        try await stream.stopCapture()
-        let url = try await output.finish()
         self.stream = nil
         self.output = nil
-        self.startTime = nil
-        guard let url else { return nil }
-        return Recording(url: url, duration: duration)
+
+        let stopError: Error?
+        do {
+            try await stream.stopCapture()
+            stopError = nil
+        } catch {
+            stopError = error
+        }
+        let result = await output.finish()
+        emittedChunkCount = result.chunkCount
+        if let error = stopError ?? result.error { throw error }
+        return result.receivedAudio
     }
 }
 
+/// Turns captured system audio into 16 kHz mono WAV chunks for Live Text.
+/// All mutable state is touched only on `queue`.
 private final class SystemAudioCaptureOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     let queue = DispatchQueue(label: "org.swiftvoice.systemaudio", qos: .userInitiated)
-    private let writer: AVAssetWriter
-    private let input: AVAssetWriterInput
-    private var started = false
+    private var receivedAudio = false
     private var captureError: Error?
+    private var chunkCount = 0
     private let onChunk: @Sendable (URL) -> Void
     private var chunkSamples: [Int16] = []
     private var overlapSamples: [Int16] = []
@@ -87,24 +95,8 @@ private final class SystemAudioCaptureOutput: NSObject, SCStreamOutput, SCStream
     private let overlapSampleCount = 8_000
     private let speechRMSThreshold: Float = 0.006
 
-    init(url: URL, onChunk: @escaping @Sendable (URL) -> Void) throws {
+    init(onChunk: @escaping @Sendable (URL) -> Void) {
         self.onChunk = onChunk
-        try? FileManager.default.removeItem(at: url)
-        writer = try AVAssetWriter(outputURL: url, fileType: .m4a)
-        input = AVAssetWriterInput(
-            mediaType: .audio,
-            outputSettings: [
-                AVFormatIDKey: kAudioFormatMPEG4AAC,
-                AVSampleRateKey: 48_000,
-                AVNumberOfChannelsKey: 2,
-                AVEncoderBitRateKey: 192_000
-            ]
-        )
-        input.expectsMediaDataInRealTime = true
-        guard writer.canAdd(input) else {
-            throw SystemAudioRecordingError.writerSetupFailed
-        }
-        writer.add(input)
         super.init()
     }
 
@@ -114,20 +106,7 @@ private final class SystemAudioCaptureOutput: NSObject, SCStreamOutput, SCStream
         of type: SCStreamOutputType
     ) {
         guard type == .audio, sampleBuffer.isValid, captureError == nil else { return }
-
-        if !started {
-            guard writer.startWriting() else {
-                captureError = writer.error ?? SystemAudioRecordingError.writerFailed
-                return
-            }
-            writer.startSession(atSourceTime: sampleBuffer.presentationTimeStamp)
-            started = true
-        }
-
-        if input.isReadyForMoreMediaData, !input.append(sampleBuffer) {
-            captureError = writer.error ?? SystemAudioRecordingError.writerFailed
-        }
-
+        receivedAudio = true
         do {
             try consumeForLiveText(sampleBuffer)
         } catch {
@@ -136,40 +115,33 @@ private final class SystemAudioCaptureOutput: NSObject, SCStreamOutput, SCStream
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        captureError = error
+        // Delegate callbacks come on another queue than sample buffers.
+        queue.async { [self] in
+            if captureError == nil { captureError = error }
+        }
     }
 
-    func finish() async throws -> URL? {
-        try await withCheckedThrowingContinuation { continuation in
-            queue.async { [self] in
-                if let captureError {
-                    writer.cancelWriting()
-                    continuation.resume(throwing: captureError)
-                    return
-                }
-                do {
-                    try emitFinalChunkIfNeeded()
-                } catch {
-                    writer.cancelWriting()
-                    continuation.resume(throwing: error)
-                    return
-                }
-                guard started else {
-                    writer.cancelWriting()
-                    continuation.resume(returning: nil)
-                    return
-                }
+    struct Result: Sendable {
+        var receivedAudio: Bool
+        var chunkCount: Int
+        var error: Error?
+    }
 
-                input.markAsFinished()
-                writer.finishWriting { [self] in
-                    if writer.status == .completed {
-                        continuation.resume(returning: writer.outputURL)
-                    } else {
-                        continuation.resume(
-                            throwing: writer.error ?? SystemAudioRecordingError.writerFailed
-                        )
+    func finish() async -> Result {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                if captureError == nil {
+                    do {
+                        try emitFinalChunkIfNeeded()
+                    } catch {
+                        captureError = error
                     }
                 }
+                continuation.resume(returning: Result(
+                    receivedAudio: receivedAudio,
+                    chunkCount: chunkCount,
+                    error: captureError
+                ))
             }
         }
     }
@@ -182,6 +154,13 @@ private final class SystemAudioCaptureOutput: NSObject, SCStreamOutput, SCStream
         let channelCount = max(1, Int(asbd.mChannelsPerFrame))
         let frameCount = sampleBuffer.numSamples
         guard frameCount > 0 else { return }
+        let isFloat = asbd.mFormatFlags & kAudioFormatFlagIsFloat != 0
+        let isNonInterleaved = asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
+        // Only 32-bit float and 16-bit integer PCM are understood.
+        let bytesPerSample = isFloat ? 4 : 2
+        guard asbd.mFormatID == kAudioFormatLinearPCM,
+              Int(asbd.mBitsPerChannel) == bytesPerSample * 8
+        else { return }
 
         var requiredSize = 0
         var blockBuffer: CMBlockBuffer?
@@ -216,8 +195,14 @@ private final class SystemAudioCaptureOutput: NSObject, SCStreamOutput, SCStream
         guard status == noErr else { return }
 
         let buffers = UnsafeMutableAudioBufferListPointer(audioBufferList)
-        let isFloat = asbd.mFormatFlags & kAudioFormatFlagIsFloat != 0
-        let isNonInterleaved = asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
+        // Never read past the data the buffers actually hold.
+        let samplesPerBuffer = isNonInterleaved ? frameCount : frameCount * channelCount
+        let usedBuffers = isNonInterleaved ? min(channelCount, buffers.count) : 1
+        guard buffers.count >= usedBuffers,
+              buffers.prefix(usedBuffers).allSatisfy({
+                  $0.mData != nil && Int($0.mDataByteSize) >= samplesPerBuffer * bytesPerSample
+              })
+        else { return }
         var mono = [Float](repeating: 0, count: frameCount)
 
         if isFloat {
@@ -326,7 +311,13 @@ private final class SystemAudioCaptureOutput: NSObject, SCStreamOutput, SCStream
             commonFormat: .pcmFormatInt16,
             interleaved: true
         )
-        try file.write(from: buffer)
+        do {
+            try file.write(from: buffer)
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw error
+        }
+        chunkCount += 1
         onChunk(url)
         resetChunk(withOverlap: addOverlapToNext)
     }
@@ -342,13 +333,12 @@ private final class SystemAudioCaptureOutput: NSObject, SCStreamOutput, SCStream
 enum SystemAudioRecordingError: LocalizedError {
     case noDisplay
     case writerSetupFailed
-    case writerFailed
 
     var errorDescription: String? {
         switch self {
         case .noDisplay:
             return LocalizationManager.shared.string("err_system_no_display")
-        case .writerSetupFailed, .writerFailed:
+        case .writerSetupFailed:
             return LocalizationManager.shared.string("err_system_recording")
         }
     }

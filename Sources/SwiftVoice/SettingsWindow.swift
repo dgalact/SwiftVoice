@@ -77,6 +77,7 @@ private struct GeneralSettingsView: View {
     @AppStorage(DictationSettings.soundsKey) private var playSounds = true
     @AppStorage(DictationSettings.livePreviewKey) private var livePreview = true
     @AppStorage(DictationSettings.echoCancellationKey) private var echoCancellation = false
+    @AppStorage(DictationSettings.keepLastRecordingKey) private var keepLastRecording = false
 
     var body: some View {
         Form {
@@ -151,6 +152,15 @@ private struct GeneralSettingsView: View {
             Section(loc.string("sec_microphone")) {
                 Toggle(loc.string("lbl_echo_cancellation"), isOn: $echoCancellation)
                 Text(loc.string("hint_echo_cancellation"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Toggle(loc.string("lbl_keep_last_recording"), isOn: $keepLastRecording)
+                    .onChange(of: keepLastRecording) { _, keep in
+                        if !keep {
+                            try? FileManager.default.removeItem(at: DictationSettings.lastRecordingURL)
+                        }
+                    }
+                Text(loc.string("hint_keep_last_recording"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Picker(loc.string("lbl_input_device"), selection: $selectedDeviceID) {

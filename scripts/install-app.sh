@@ -19,6 +19,19 @@ if [[ -d "$user_local_app" ]]; then
   echo "Removed legacy copy from $HOME/Applications, backed up to: $backup"
 fi
 
+# A running copy would keep its event tap and keep running from the Trash.
+if pgrep -xq SwiftVoice; then
+  osascript -e 'tell application id "org.swiftvoice.mac" to quit' >/dev/null 2>&1 || true
+  for _ in {1..50}; do
+    pgrep -xq SwiftVoice || break
+    sleep 0.1
+  done
+  if pgrep -xq SwiftVoice; then
+    pkill -x SwiftVoice || true
+    sleep 0.5
+  fi
+fi
+
 if [[ -d "$installed_app" ]]; then
   mkdir -p "$HOME/.Trash"
   backup="$HOME/.Trash/SwiftVoice-before-update-$(date +%Y%m%d-%H%M%S).app"

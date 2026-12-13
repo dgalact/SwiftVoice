@@ -16,7 +16,15 @@ if ! command -v cmake >/dev/null 2>&1; then
   exit 2
 fi
 
-if ! git -C "$whisper_dir" rev-parse --git-dir >/dev/null 2>&1; then
+# vendor/whisper.cpp is a submodule: in a fresh clone it is an empty
+# directory, and `git -C` there would silently act on the parent repository.
+if [[ ! -e "$whisper_dir/.git" ]] && [[ -f "$project_dir/.gitmodules" ]] \
+  && git -C "$project_dir" config -f .gitmodules --get-regexp '^submodule\..*\.path$' | grep -q ' vendor/whisper.cpp$'; then
+  git -C "$project_dir" submodule update --init --depth 1 vendor/whisper.cpp
+fi
+
+if [[ ! -e "$whisper_dir/.git" ]]; then
+  rmdir "$whisper_dir" 2>/dev/null || true
   git clone --branch "$whisper_version" --depth 1 "$whisper_repository" "$whisper_dir"
 else
   if [[ -n "$(git -C "$whisper_dir" status --porcelain --untracked-files=no)" ]]; then
@@ -42,7 +50,9 @@ rm -rf "$whisper_dir/build"
 
 cmake -S "$whisper_dir" -B "$whisper_dir/build" \
   -DCMAKE_BUILD_TYPE=Release \
-  -DGGML_METAL=ON
+  -DGGML_METAL=ON \
+  -DGGML_OPENMP=OFF \
+  -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0
 cmake --build "$whisper_dir/build" --config Release --target whisper-cli whisper-server -j
 
 echo "whisper-cli:"

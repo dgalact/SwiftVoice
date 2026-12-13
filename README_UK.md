@@ -52,7 +52,7 @@
 
 ## 📋 Вимоги
 
-- macOS 15.0 (Sequoia) або новіше.
+- macOS 27 або новіше, Apple Silicon.
 - Mac з Apple Silicon.
 
 ---
@@ -114,7 +114,7 @@ open "/Applications/SwiftVoice.app"
 ```
 Створює та перевіряє arm64 ZIP і контрольну суму SHA-256 у каталозі `release/`.
 
-Публічні релізи автоматично збираються на Apple Silicon runner із `macos-15`. Змініть `CFBundleShortVersionString` у `Resources/Info.plist`, закомітьте й надішліть зміну, а потім надішліть відповідний тег, наприклад `v1.4.2`. GitHub перевірить відповідність версії тегу, створить ZIP і контрольну суму та опублікує GitHub Release. Звичайні коміти реліз не публікують.
+Публічні релізи автоматично збираються на Apple Silicon runner `xcode-27`. Змініть `CFBundleShortVersionString` у `Resources/Info.plist`, закомітьте й надішліть зміну, а потім надішліть відповідний тег, наприклад `v1.4.2`. GitHub перевірить відповідність версії тегу, створить ZIP і контрольну суму та опублікує GitHub Release. Звичайні коміти реліз не публікують.
 
 ### Підготовка `whisper.cpp`
 ```bash

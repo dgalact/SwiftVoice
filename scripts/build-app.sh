@@ -59,13 +59,21 @@ install_name_tool \
   -rpath "$whisper_bin_dir" "@executable_path/../Frameworks" \
   "$app_dir/Contents/MacOS/whisper-server"
 
+# Ad-hoc signatures change with every build, so macOS asks for Accessibility
+# and Microphone again after each update. Set SWIFTVOICE_SIGN_IDENTITY to the
+# name of a code-signing certificate (even a self-signed one from Keychain
+# Access) to keep those permissions across builds.
+sign_identity=${SWIFTVOICE_SIGN_IDENTITY:--}
+if [[ "$sign_identity" == "-" ]]; then
+  echo "Signing ad hoc: macOS will ask for permissions again after installing this build." >&2
+fi
 for library in "$app_dir"/Contents/Frameworks/*.dylib; do
-  codesign --force --sign - "$library"
+  codesign --force --sign "$sign_identity" "$library"
 done
-codesign --force --sign - "$app_dir/Contents/MacOS/whisper-cli"
-codesign --force --sign - "$app_dir/Contents/MacOS/whisper-server"
-codesign --force --sign - "$app_dir/Contents/MacOS/SwiftVoice"
-codesign --force --sign - "$app_dir"
+codesign --force --sign "$sign_identity" "$app_dir/Contents/MacOS/whisper-cli"
+codesign --force --sign "$sign_identity" "$app_dir/Contents/MacOS/whisper-server"
+codesign --force --sign "$sign_identity" "$app_dir/Contents/MacOS/SwiftVoice"
+codesign --force --sign "$sign_identity" "$app_dir"
 
 codesign --verify --deep --strict "$app_dir"
 "$app_dir/Contents/MacOS/whisper-cli" --help >/dev/null 2>&1

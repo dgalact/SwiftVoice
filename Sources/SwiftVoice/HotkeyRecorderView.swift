@@ -98,6 +98,7 @@ struct HotkeyRecorderView: View {
 
     private func startRecording() {
         isRecording = true
+        HotkeyManager.shared.isCapturing = true
         previewText = nil
         pendingModifierHotkey = nil
         stopRecordingMonitor()
@@ -164,6 +165,7 @@ struct HotkeyRecorderView: View {
 
     private func stopRecording() {
         isRecording = false
+        HotkeyManager.shared.isCapturing = false
         previewText = nil
         pendingModifierHotkey = nil
         stopRecordingMonitor()

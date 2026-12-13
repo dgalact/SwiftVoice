@@ -54,6 +54,8 @@ final class ParakeetEngine: ObservableObject {
     /// AsrManager is an actor with suspension points inside `transcribe`, so
     /// overlapping calls could interleave; every call is queued behind the last.
     private var queueTail: Task<Void, Never>?
+    /// Final transcriptions waiting or running; queued previews give way to them.
+    private var pendingFinalTranscriptions = 0
 
     private init() {}
 
@@ -68,6 +70,8 @@ final class ParakeetEngine: ObservableObject {
             return manager
         }
         if let loadingTask, loadingModel == model {
+            // The task itself installs the manager only if its load is still
+            // current, so every caller joining it sees the same outcome.
             return try await loadingTask.value
         }
 
@@ -93,24 +97,25 @@ final class ParakeetEngine: ObservableObject {
             )
             let manager = AsrManager(config: .default)
             try await manager.loadModels(models)
+            // Runs on the main actor: install only if this load is current.
+            let engine = ParakeetEngine.shared
+            guard engine.loadID == id else {
+                // Superseded by another model or unloaded while loading.
+                await manager.cleanup()
+                throw CancellationError()
+            }
+            engine.manager = manager
+            engine.loadedModel = model
+            engine.vocabularySignature = []
+            engine.loadingTask = nil
+            engine.loadingModel = nil
+            engine.isDownloading = false
             return manager
         }
         loadingTask = task
 
         do {
-            let manager = try await task.value
-            guard loadID == id else {
-                // Superseded by another model or unloaded while loading.
-                await manager.cleanup()
-                throw CancellationError()
-            }
-            self.manager = manager
-            self.loadedModel = model
-            self.vocabularySignature = []
-            self.loadingTask = nil
-            self.loadingModel = nil
-            isDownloading = false
-            return manager
+            return try await task.value
         } catch {
             if loadID == id {
                 loadingTask = nil
@@ -161,6 +166,8 @@ final class ParakeetEngine: ObservableObject {
         guard isConfigured || loadedModel == DictationSettings.parakeetModel else {
             throw DictationError.missingConfiguration
         }
+        pendingFinalTranscriptions += 1
+        defer { pendingFinalTranscriptions -= 1 }
         let manager = try await prepare()
         let key = ObjectIdentifier(manager)
         activeTranscriptions[key, default: 0] += 1
@@ -168,12 +175,14 @@ final class ParakeetEngine: ObservableObject {
 
         let entries = dictionary.filter { !$0.canonical.isEmpty }
         let signature = entries.map { ([$0.canonical] + $0.aliases).joined(separator: "\u{1F}") }
-        var vocabulary: [CustomVocabularyTerm]?
-        if signature != vocabularySignature, manager === self.manager {
-            vocabulary = entries.map {
-                CustomVocabularyTerm(text: $0.canonical, aliases: $0.aliases.isEmpty ? nil : $0.aliases)
-            }
-            vocabularySignature = signature
+        var vocabulary: VocabularyUpdate?
+        if signature != vocabularySignature {
+            vocabulary = VocabularyUpdate(
+                terms: entries.map {
+                    CustomVocabularyTerm(text: $0.canonical, aliases: $0.aliases.isEmpty ? nil : $0.aliases)
+                },
+                signature: signature
+            )
         }
 
         let samples = try await Task.detached(priority: .userInitiated) {
@@ -193,6 +202,11 @@ final class ParakeetEngine: ObservableObject {
     /// a model: returns nil when none is resident.
     func previewTranscribe(_ audio: LiveAudio, language: RecognitionLanguage) async -> String? {
         guard let manager, loadedModel == DictationSettings.parakeetModel else { return nil }
+        // Count the manager as busy before the first suspension, so an unload
+        // during resampling cannot clean it up under us.
+        let key = ObjectIdentifier(manager)
+        activeTranscriptions[key, default: 0] += 1
+        defer { finishTranscription(key) }
         let samples: [Float]
         do {
             samples = try await Task.detached(priority: .userInitiated) {
@@ -201,27 +215,38 @@ final class ParakeetEngine: ObservableObject {
         } catch {
             return nil
         }
-        guard samples.count >= 8_000 else { return nil }
+        guard samples.count >= 8_000, pendingFinalTranscriptions == 0 else { return nil }
+        return try? await runSerially(manager: manager, samples: samples, language: language, isPreview: true)
+    }
 
-        let key = ObjectIdentifier(manager)
-        activeTranscriptions[key, default: 0] += 1
-        defer { finishTranscription(key) }
-        return try? await runSerially(manager: manager, samples: samples, language: language)
+    private struct VocabularyUpdate {
+        var terms: [CustomVocabularyTerm]
+        var signature: [String]
     }
 
     private func runSerially(
         manager: AsrManager,
         samples: [Float],
         language: RecognitionLanguage,
-        vocabulary: [CustomVocabularyTerm]? = nil
+        vocabulary: VocabularyUpdate? = nil,
+        isPreview: Bool = false
     ) async throws -> String {
         let previous = queueTail
         let fluidLanguage = language.fluidLanguage
         let task = Task<String, Error> {
             await previous?.value
-            // Vocabulary changes only between transcriptions, never during one.
-            if let vocabulary {
-                await manager.setCustomVocabulary(vocabulary)
+            // A preview still queued when the hotkey is released would only
+            // delay the final text.
+            if isPreview, self.pendingFinalTranscriptions > 0 {
+                throw CancellationError()
+            }
+            // Vocabulary changes only between transcriptions, never during one,
+            // and is remembered as applied only once it really was.
+            if let vocabulary, manager === self.manager {
+                await manager.setCustomVocabulary(vocabulary.terms)
+                if manager === self.manager {
+                    self.vocabularySignature = vocabulary.signature
+                }
             }
             var state = TdtDecoderState.make()
             let result = try await manager.transcribe(

@@ -51,6 +51,18 @@ enum DictationSettings {
     static let aiCleanupKey = "aiCleanupEnabled"
     static let echoCancellationKey = "echoCancellationEnabled"
     static let livePreviewKey = "livePreviewEnabled"
+    static let keepLastRecordingKey = "keepLastRecording"
+
+    /// Off by default: the last dictation is kept on disk only when the user
+    /// asks for it to diagnose recognition problems.
+    static var keepLastRecording: Bool {
+        UserDefaults.standard.bool(forKey: keepLastRecordingKey)
+    }
+
+    static var lastRecordingURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/SwiftVoice/latest.wav")
+    }
 
     /// Show recognized text in the HUD while speaking (Parakeet only).
     static var livePreview: Bool {

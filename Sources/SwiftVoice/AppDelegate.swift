@@ -23,6 +23,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var eventTapSource: CFRunLoopSource?
     private var permissionRetryTimer: Timer?
     private var isHotkeyKeyDown = false
+    /// Set by the event tap when it swallows the push-to-talk key-down, so the
+    /// matching key-up is swallowed too and nothing else is.
+    private var pushToTalkKeyConsumed = false
+    private var liveSessionID: UUID?
+    private var liveChunksReceived = 0
     private var recordingMode: RecordingMode?
     private var lastTranscription: String?
     private var statusItem: NSStatusItem!
@@ -80,7 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        WhisperServerManager.shared.stop()
+        WhisperServerManager.shared.stopImmediately()
         permissionRetryTimer?.invalidate()
         if let eventTapSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), eventTapSource, .commonModes)
@@ -222,14 +227,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if let eventTap = delegate.eventTap {
                     CGEvent.tapEnable(tap: eventTap, enable: true)
                 }
+                // Key-up events may have been lost while the tap was off.
+                Task { @MainActor in delegate.resyncHeldHotkey() }
                 return Unmanaged.passUnretained(event)
             }
 
             let hotkeyManager = HotkeyManager.shared
+            guard !hotkeyManager.isCapturing else {
+                return Unmanaged.passUnretained(event)
+            }
             let hotkey = hotkeyManager.hotkey
             let continuousHotkey = hotkeyManager.continuousHotkey
             let systemAudioHotkey = hotkeyManager.systemAudioHotkey
             let code = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
+            let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
 
             if type == .keyDown,
                code == 53,
@@ -241,16 +252,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if !systemAudioHotkey.isModifierOnly,
                type == .keyDown,
                code == systemAudioHotkey.keyCode,
-               delegate.modifiersMatch(event.flags, hotkey: systemAudioHotkey),
-               event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
-                Task { @MainActor in delegate.toggleSystemAudioRecording() }
+               AppDelegate.modifiersMatch(event.flags, hotkey: systemAudioHotkey) {
+                if !isRepeat {
+                    Task { @MainActor in delegate.toggleSystemAudioRecording() }
+                }
                 return nil
             }
 
             if systemAudioHotkey.isModifierOnly,
                type == .flagsChanged,
                code == systemAudioHotkey.keyCode,
-               delegate.modifierIsPressed(code: code, flags: event.flags) {
+               AppDelegate.modifierIsPressed(code: code, flags: event.flags) {
                 Task { @MainActor in delegate.toggleSystemAudioRecording() }
                 return nil
             }
@@ -258,47 +270,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if !continuousHotkey.isModifierOnly,
                type == .keyDown,
                code == continuousHotkey.keyCode,
-               delegate.modifiersMatch(event.flags, hotkey: continuousHotkey),
-               event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
-                Task { @MainActor in delegate.toggleContinuousRecording() }
+               AppDelegate.modifiersMatch(event.flags, hotkey: continuousHotkey) {
+                if !isRepeat {
+                    Task { @MainActor in delegate.toggleContinuousRecording() }
+                }
                 return nil
             }
-
 
             if continuousHotkey.isModifierOnly,
                type == .flagsChanged,
                code == continuousHotkey.keyCode,
-               delegate.modifierIsPressed(code: code, flags: event.flags) {
+               AppDelegate.modifierIsPressed(code: code, flags: event.flags) {
                 Task { @MainActor in delegate.toggleContinuousRecording() }
                 return nil
             }
 
             if hotkey.isModifierOnly {
                 if type == .flagsChanged, code == hotkey.keyCode {
-                    let flags = event.flags
-                    var isPressed = false
-                    switch code {
-                    case 61, 58: isPressed = flags.contains(.maskAlternate)
-                    case 62, 59: isPressed = flags.contains(.maskControl)
-                    case 54, 55: isPressed = flags.contains(.maskCommand)
-                    case 60, 56: isPressed = flags.contains(.maskShift)
-                    case 63: isPressed = flags.contains(.maskSecondaryFn)
-                    default: isPressed = false
-                    }
+                    // Left and right modifiers are told apart by their device
+                    // bits, so pressing the other side does not end recording.
+                    let isPressed = AppDelegate.modifierIsPressed(code: code, flags: event.flags)
                     Task { @MainActor in
                         delegate.handlePushToTalk(isPressed: isPressed)
                     }
                     return nil
                 }
             } else {
-                if type == .keyDown, code == hotkey.keyCode {
-                    if delegate.modifiersMatch(event.flags, hotkey: hotkey) {
-                        Task { @MainActor in
-                            delegate.handlePushToTalk(isPressed: true)
-                        }
-                        return nil
+                if type == .keyDown, code == hotkey.keyCode,
+                   delegate.pushToTalkKeyConsumed
+                    || AppDelegate.modifiersMatch(event.flags, hotkey: hotkey) {
+                    delegate.pushToTalkKeyConsumed = true
+                    Task { @MainActor in
+                        delegate.handlePushToTalk(isPressed: true)
                     }
-                } else if type == .keyUp, code == hotkey.keyCode {
+                    return nil
+                } else if type == .keyUp, code == hotkey.keyCode, delegate.pushToTalkKeyConsumed {
+                    // Only the release of a press we swallowed is ours; a
+                    // plain Space typed while the hotkey is ⌥Space goes through.
+                    delegate.pushToTalkKeyConsumed = false
                     Task { @MainActor in
                         delegate.handlePushToTalk(isPressed: false)
                     }
@@ -346,6 +355,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// After the event tap was disabled by the system, key-ups may have been
+    /// lost: release push-to-talk if its key is no longer held.
+    private func resyncHeldHotkey() {
+        guard isHotkeyKeyDown else { return }
+        let hotkey = HotkeyManager.shared.hotkey
+        let held: Bool
+        if hotkey.isModifierOnly {
+            held = Self.modifierIsPressed(
+                code: hotkey.keyCode,
+                flags: CGEventSource.flagsState(.hidSystemState)
+            )
+        } else {
+            held = CGEventSource.keyState(.hidSystemState, key: CGKeyCode(hotkey.keyCode))
+        }
+        if !held {
+            pushToTalkKeyConsumed = false
+            handlePushToTalk(isPressed: false)
+        }
+    }
+
     @objc private func toggleRecording() {
         toggleContinuousRecording()
     }
@@ -361,7 +390,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func stopToggleRecording() {
-        guard recordingMode == .continuous || recordingMode == .systemAudio else { return }
+        // While system audio capture is still starting (isBusy), Esc must not
+        // race the start task.
+        guard !isBusy, recordingMode == .continuous || recordingMode == .systemAudio else { return }
         stopAndTranscribe()
     }
 
@@ -383,6 +414,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         isBusy = true
         liveProcessingTask = nil
+        let sessionID = UUID()
+        liveSessionID = sessionID
+        liveChunksReceived = 0
+        DictationOverlayManager.shared.liveText.reset()
         liveTranscriptionWindow.prepare(
             stopHint: HotkeyManager.shared.systemAudioHotkey.displayString
         )
@@ -399,7 +434,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 try await systemAudioRecorder.start { [weak self] url in
                     Task { @MainActor in
-                        self?.enqueueLiveChunk(url, modelPath: modelPath)
+                        guard let self else {
+                            try? FileManager.default.removeItem(at: url)
+                            return
+                        }
+                        self.enqueueLiveChunk(url, modelPath: modelPath, session: sessionID)
                     }
                 }
                 recordingMode = .systemAudio
@@ -413,11 +452,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 )
                 try await WhisperServerManager.shared.start(modelPath: modelPath)
             } catch {
-                if let recording = try? await systemAudioRecorder.stop() {
-                    try? FileManager.default.removeItem(at: recording.url)
-                }
+                _ = try? await systemAudioRecorder.stop()
                 recordingMode = nil
-                WhisperServerManager.shared.stop()
+                liveSessionID = nil
+                await WhisperServerManager.shared.stop()
                 showError("SwiftVoice", details: error.localizedDescription)
                 liveTranscriptionWindow.finish()
                 finishTranscriptionUI()
@@ -501,13 +539,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         Task {
             do {
-                guard let recording = try await systemAudioRecorder.stop() else {
+                guard try await systemAudioRecorder.stop() else {
                     throw DictationError.emptyTranscription
                 }
-                defer { try? FileManager.default.removeItem(at: recording.url) }
                 liveTranscriptionWindow.showProcessing()
-                await Task.yield()
+                // Wait until every chunk the recorder emitted (the final one
+                // is written during stop) has been queued, then for the queue.
+                let deadline = Date().addingTimeInterval(2)
+                while liveChunksReceived < systemAudioRecorder.emittedChunkCount, Date() < deadline {
+                    try? await Task.sleep(for: .milliseconds(10))
+                }
                 await liveProcessingTask?.value
+                liveSessionID = nil
                 let text = liveTranscriptionWindow.model.text
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { throw DictationError.emptyTranscription }
@@ -520,11 +563,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 copyTextToPasteboard(finalText)
                 try await TextInjector.insert(finalText, restoreClipboard: false)
                 liveTranscriptionWindow.finish()
-                WhisperServerManager.shared.stop()
+                await WhisperServerManager.shared.stop()
                 DictationOverlayManager.shared.hide()
                 finishTranscriptionUI()
             } catch {
-                WhisperServerManager.shared.stop()
+                liveSessionID = nil
+                await WhisperServerManager.shared.stop()
                 showError("SwiftVoice", details: error.localizedDescription)
                 DictationOverlayManager.shared.hide()
                 liveTranscriptionWindow.finish()
@@ -533,7 +577,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func enqueueLiveChunk(_ url: URL, modelPath: String) {
+    private func enqueueLiveChunk(_ url: URL, modelPath: String, session: UUID) {
+        // A chunk that arrives after its session ended must not start
+        // whisper-server again.
+        guard session == liveSessionID else {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        liveChunksReceived += 1
         let previous = liveProcessingTask
         liveProcessingTask = Task { [weak self] in
             await previous?.value
@@ -542,6 +593,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 return
             }
             defer { try? FileManager.default.removeItem(at: url) }
+            guard session == liveSessionID else { return }
             do {
                 let raw = try await WhisperServerManager.shared.transcribe(
                     audioURL: url,
@@ -575,7 +627,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     throw DictationError.recordingTooShort
                 }
                 if preserveDiagnosticAudio {
-                    try preserveDiagnosticRecording(recording.url)
+                    preserveDiagnosticRecording(recording.url)
                 }
                 let started = Date()
                 let raw = try await recognize(recording.url, dictionary: dictionary)
@@ -710,24 +762,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func copyTextToPasteboard(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        // Same-device only: dictated text does not go to Universal Clipboard.
+        let pasteboard = NSPasteboard.general
+        pasteboard.prepareForNewContents(with: .currentHostOnly)
+        pasteboard.setString(text, forType: .string)
     }
 
-    private func modifiersMatch(_ flags: CGEventFlags, hotkey: Hotkey) -> Bool {
+    /// The hotkey's modifiers must match exactly: ⌘⌥B is not ⌘B.
+    nonisolated static func modifiersMatch(_ flags: CGEventFlags, hotkey: Hotkey) -> Bool {
         let required = hotkey.modifierFlags
-        return (!required.contains(.command) || flags.contains(.maskCommand))
-            && (!required.contains(.option) || flags.contains(.maskAlternate))
-            && (!required.contains(.control) || flags.contains(.maskControl))
-            && (!required.contains(.shift) || flags.contains(.maskShift))
+        return required.contains(.command) == flags.contains(.maskCommand)
+            && required.contains(.option) == flags.contains(.maskAlternate)
+            && required.contains(.control) == flags.contains(.maskControl)
+            && required.contains(.shift) == flags.contains(.maskShift)
     }
 
-    private func modifierIsPressed(code: UInt16, flags: CGEventFlags) -> Bool {
+    /// Device-dependent modifier bits (IOKit NX_DEVICE*KEYMASK): tell the
+    /// left key from the right one.
+    nonisolated static func modifierIsPressed(code: UInt16, flags: CGEventFlags) -> Bool {
+        let raw = flags.rawValue
         switch code {
-        case 61, 58: return flags.contains(.maskAlternate)
-        case 62, 59: return flags.contains(.maskControl)
-        case 54, 55: return flags.contains(.maskCommand)
-        case 60, 56: return flags.contains(.maskShift)
+        case 59: return raw & 0x0000_0001 != 0      // left control
+        case 62: return raw & 0x0000_2000 != 0      // right control
+        case 56: return raw & 0x0000_0002 != 0      // left shift
+        case 60: return raw & 0x0000_0004 != 0      // right shift
+        case 55: return raw & 0x0000_0008 != 0      // left command
+        case 54: return raw & 0x0000_0010 != 0      // right command
+        case 58: return raw & 0x0000_0020 != 0      // left option
+        case 61: return raw & 0x0000_0040 != 0      // right option
         case 63: return flags.contains(.maskSecondaryFn)
         default: return false
         }
@@ -740,15 +802,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settingsWindowController?.present()
     }
 
-    private func preserveDiagnosticRecording(_ sourceURL: URL) throws {
-        let support = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/SwiftVoice", isDirectory: true)
-        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
-        let destination = support.appendingPathComponent("latest.wav")
-        if FileManager.default.fileExists(atPath: destination.path) {
-            try FileManager.default.removeItem(at: destination)
+    /// Keeps the last dictation as latest.wav only when the user enabled it
+    /// in Settings; otherwise removes any copy left by earlier versions. A
+    /// failure here never costs the dictation itself.
+    private func preserveDiagnosticRecording(_ sourceURL: URL) {
+        let destination = DictationSettings.lastRecordingURL
+        try? FileManager.default.removeItem(at: destination)
+        guard DictationSettings.keepLastRecording else { return }
+        do {
+            try FileManager.default.createDirectory(
+                at: destination.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try FileManager.default.copyItem(at: sourceURL, to: destination)
+        } catch {
+            NSLog("SwiftVoice: could not keep last recording: %@", error.localizedDescription)
         }
-        try FileManager.default.copyItem(at: sourceURL, to: destination)
     }
 
     @objc private func selectModel() {

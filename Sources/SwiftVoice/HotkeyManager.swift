@@ -5,6 +5,11 @@ import Foundation
 @MainActor
 final class HotkeyManager: ObservableObject {
     static let shared = HotkeyManager()
+
+    /// True while a hotkey field in Settings is capturing a new shortcut: the
+    /// global event tap then lets every key through so the current hotkeys
+    /// can be recorded again.
+    var isCapturing = false
     private static let pushToTalkKey = "pushToTalkHotkey"
     private static let continuousKey = "continuousRecordingHotkey"
     private static let systemAudioKey = "systemAudioRecordingHotkey"

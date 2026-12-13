@@ -121,18 +121,29 @@ final class AudioRecorder: ObservableObject {
             }
         }
 
-        inputNode.installTap(
-            onBus: 0,
-            bufferSize: 1024,
-            format: inputFormat,
-            block: tapHandler
-        )
+        do {
+            // macOS 27 variant that reports a failed tap instead of raising.
+            try inputNode.__installTap(
+                onBus: 0,
+                bufferSize: 1024,
+                format: inputFormat,
+                error: (),
+                block: tapHandler
+            )
+        } catch {
+            tapState.finish()
+            try? FileManager.default.removeItem(at: url)
+            discardPreparedEngine()
+            throw error
+        }
 
         engine.prepare()
         do {
             try engine.start()
         } catch {
             inputNode.removeTap(onBus: 0)
+            tapState.finish()
+            try? FileManager.default.removeItem(at: url)
             discardPreparedEngine()
             throw error
         }

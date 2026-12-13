@@ -64,11 +64,21 @@ final class LiveTranscriptionModel: ObservableObject {
         resolveWaiter(revision)
     }
 
-    func waitForTranslation(revision: Int) async {
+    /// Waits for the translation of `revision`, at most `timeout`: the
+    /// translation task runs only while the Live Text window is on screen, so
+    /// a closed window would otherwise never answer.
+    func waitForTranslation(revision: Int, timeout: Duration = .seconds(15)) async {
         guard completedTranslationRevision < revision else { return }
+        let timer = Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            guard !Task.isCancelled else { return }
+            self?.resolveWaiter(revision)
+        }
         await withCheckedContinuation { continuation in
+            translationWaiters.removeValue(forKey: revision)?.resume()
             translationWaiters[revision] = continuation
         }
+        timer.cancel()
     }
 
     private func resolveWaiter(_ revision: Int) {
@@ -292,7 +302,6 @@ private struct LiveTranscriptionView: View {
     }
 }
 
-@available(macOS 15.0, *)
 private struct LiveTranslationModifier: ViewModifier {
     @ObservedObject var model: LiveTranscriptionModel
     @State private var configuration = TranslationSession.Configuration(

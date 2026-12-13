@@ -1,7 +1,5 @@
 import Foundation
-#if canImport(FoundationModels)
 import FoundationModels
-#endif
 
 /// Post-processing of recognized text.
 ///
@@ -18,41 +16,29 @@ enum TextCleanup {
     }
 
     static func aiAvailability() -> AIAvailability {
-        #if canImport(FoundationModels)
-        if #available(macOS 26.0, *) {
-            switch SystemLanguageModel.default.availability {
-            case .available:
-                return .available
-            case .unavailable(let reason):
-                return .unavailable(String(describing: reason))
-            }
+        switch SystemLanguageModel.default.availability {
+        case .available:
+            return .available
+        case .unavailable(let reason):
+            return .unavailable(String(describing: reason))
         }
-        #endif
-        return .unavailable("macOS 26+")
     }
 
     @MainActor
     static func clean(_ text: String, useAI: Bool) async -> String {
         let basic = ruleBased(text)
         guard useAI, wordCount(basic) >= 3 else { return basic }
-        #if canImport(FoundationModels)
-        if #available(macOS 26.0, *),
-           let ai = await AICleaner.shared.clean(text),
+        if let ai = await AICleaner.shared.clean(text),
            isSafeEdit(original: text, edited: ai) {
             return ai
         }
-        #endif
         return basic
     }
 
     /// Lets the LLM load while the user is still speaking.
     @MainActor
     static func prewarm() {
-        #if canImport(FoundationModels)
-        if #available(macOS 26.0, *) {
-            AICleaner.shared.prewarm()
-        }
-        #endif
+        AICleaner.shared.prewarm()
     }
 
     // MARK: - Rule-based pass
@@ -64,11 +50,12 @@ enum TextCleanup {
         "um", "umm", "uh", "uhh", "erm", "hmm"
     ]
 
-    /// Words the LLM may delete: hesitations plus filler words.
+    /// Words the LLM may delete: hesitations plus filler words that carry no
+    /// meaning on their own. Words that are fillers only in some contexts
+    /// ("от" is also a preposition, "значит"/"like" are also verbs, "е" a
+    /// letter) are deliberately absent.
     private static let removableWords: Set<String> = hesitations.union([
-        "ну", "короче", "типа", "вот", "значит", "блин",
-        "коротше", "типу", "значить", "ось", "от", "е",
-        "basically", "literally", "like"
+        "ну", "короче", "типа", "блин", "коротше", "типу", "basically", "literally"
     ])
 
     /// Multi-word fillers the LLM may delete as a whole.
@@ -80,6 +67,10 @@ enum TextCleanup {
     /// Symbols that change meaning in technical text (negative numbers,
     /// operators, shell syntax); their counts must not change.
     private static let protectedSymbols = Set("-+=<>/\\|`~$%&*#@^_[]{};")
+
+    /// Punctuation the LLM may add; any other non-letter character (emoji,
+    /// arbitrary symbols) may not appear more often than in the original.
+    private static let addablePunctuation = Set(".,!?:—–«»\"'()…„“”’")
 
     static func ruleBased(_ text: String) -> String {
         let tokens = text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
@@ -96,7 +87,8 @@ enum TextCleanup {
             if let previous = result.last,
                !core.isEmpty,
                normalizedWord(previous) == core,
-               !previous.hasSuffix("."), !previous.hasSuffix(","),
+               !previous.contains(where: { ".,!?;:".contains($0) }),
+               !core.contains(where: \.isNumber),
                core.count > 1 {
                 // "the the", "проверить проверить" — keep the second one (it carries punctuation).
                 result.removeLast()
@@ -151,7 +143,8 @@ enum TextCleanup {
         return isRemovable(source, from: index, to: source.count)
     }
 
-    /// Whether every word in `source[from..<to]` may be deleted.
+    /// Whether every word in `source[from..<to]` may be deleted. `source[from - 1]`
+    /// and `source[to]` (when they exist) are words that stay in the result.
     private static func isRemovable(_ source: [String], from: Int, to: Int) -> Bool {
         var i = from
         while i < to {
@@ -161,13 +154,17 @@ enum TextCleanup {
                 i += 2
             } else if removableWords.contains(source[i]) {
                 i += 1
-            } else if i + 1 < source.count, source[i] == source[i + 1] {
-                // Accidental repeat: the next copy stays.
-                i += 1
-            } else if i > 0, source[i] == source[i - 1] {
-                i += 1
             } else {
-                return false
+                // A repeat may go only while one copy of it survives right
+                // next to the removed run: "не не делай" -> "не делай" is
+                // fine, "не не делай" -> "делай" is not.
+                let word = source[i]
+                var runEnd = i
+                while runEnd < to, source[runEnd] == word { runEnd += 1 }
+                let keptAfter = runEnd == to && to < source.count && source[to] == word
+                let keptBefore = i == from && from > 0 && source[from - 1] == word
+                guard keptAfter || keptBefore else { return false }
+                i = runEnd
             }
         }
         return true
@@ -184,12 +181,31 @@ enum TextCleanup {
             }
             return result
         }
-        return counts(original) == counts(edited)
+        guard counts(original) == counts(edited) else { return false }
+
+        // Numbers keep their exact form: "14:30", "1.5", "2,5" must not become
+        // "14 30" or "1, 5".
+        guard numbers(in: original) == numbers(in: edited) else { return false }
+
+        func others(_ text: String) -> [Character: Int] {
+            var result: [Character: Int] = [:]
+            for character in text
+            where !character.isLetter && !character.isNumber && !character.isWhitespace
+                && !addablePunctuation.contains(character) && !protectedSymbols.contains(character) {
+                result[character, default: 0] += 1
+            }
+            return result
+        }
+        let originalOthers = others(original)
+        return others(edited).allSatisfy { originalOthers[$0.key, default: 0] >= $0.value }
+    }
+
+    private static func numbers(in text: String) -> [String] {
+        let pattern = /\d+(?:[.,:]\d+)*/
+        return text.matches(of: pattern).map { String($0.output) }
     }
 }
 
-#if canImport(FoundationModels)
-@available(macOS 26.0, *)
 @MainActor
 private final class AICleaner {
     static let shared = AICleaner()
@@ -208,7 +224,7 @@ private final class AICleaner {
     Примеры:
     <dictation>ну э завтра как бы встреча в три</dictation>
     Завтра встреча в три.
-    <dictation>ну значить треба е перевірити комутатор</dictation>
+    <dictation>ну коротше треба перевірити комутатор</dictation>
     Треба перевірити комутатор.
     <dictation>um so i i wanted to check the build</dictation>
     So I wanted to check the build.
@@ -247,7 +263,7 @@ private final class AICleaner {
             let request = Task { @MainActor in
                 let response = try? await session.respond(
                     to: prompt,
-                    options: GenerationOptions(sampling: .greedy)
+                    options: GenerationOptions(samplingMode: .greedy)
                 )
                 if gate.claim() { continuation.resume(returning: response?.content) }
             }
@@ -280,4 +296,3 @@ private final class ResumeGate {
         return true
     }
 }
-#endif
