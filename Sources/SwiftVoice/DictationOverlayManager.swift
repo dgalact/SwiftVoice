@@ -9,7 +9,10 @@ final class DictationOverlayManager {
     private var panel: NSPanel?
     private var hostingView: NSHostingView<AnyView>?
     private var hideTask: Task<Void, Never>?
-    private var panelWidth: CGFloat = 220
+    /// Fixed panel size; the HUD itself is drawn at its top and grows with
+    /// the live text. The panel is transparent and ignores the mouse.
+    private let panelSize = NSSize(width: 560, height: 160)
+    let liveText = LiveTextModel()
     private var generation = 0
 
     var isEnabled: Bool {
@@ -27,8 +30,7 @@ final class DictationOverlayManager {
             hide()
             return
         }
-        panelWidth = 220
-        presentView(AnyView(DictationOverlayView(recorder: recorder, state: .recording)))
+        presentView(AnyView(DictationOverlayView(recorder: recorder, liveText: liveText, state: .recording)))
     }
 
     func showTranscribing(recorder: AudioRecorder) {
@@ -37,15 +39,13 @@ final class DictationOverlayManager {
             hide()
             return
         }
-        panelWidth = 220
-        presentView(AnyView(DictationOverlayView(recorder: recorder, state: .transcribing)))
+        presentView(AnyView(DictationOverlayView(recorder: recorder, liveText: liveText, state: .transcribing)))
     }
 
     /// Short non-modal notice that disappears by itself. Shown even when the
     /// recording HUD is turned off, because it replaces modal alerts.
     func showMessage(_ text: String, isError: Bool = true, recorder: AudioRecorder, duration: TimeInterval = 2.5) {
-        panelWidth = 380
-        presentView(AnyView(DictationOverlayView(recorder: recorder, state: .message(text, isError: isError))))
+        presentView(AnyView(DictationOverlayView(recorder: recorder, liveText: liveText, state: .message(text, isError: isError))))
         hideTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(duration))
             guard !Task.isCancelled else { return }
@@ -117,10 +117,9 @@ final class DictationOverlayManager {
     private func updatePanelPosition() {
         guard let panel, let screen = NSScreen.main ?? NSScreen.screens.first else { return }
         let screenFrame = screen.visibleFrame
-        let panelHeight: CGFloat = panelWidth > 220 ? 64 : 44
-        let x = screenFrame.midX - (panelWidth / 2)
+        let x = screenFrame.midX - (panelSize.width / 2)
         // Position near top of screen (just below menu bar / notch)
-        let y = screenFrame.maxY - panelHeight - 16
-        panel.setFrame(NSRect(x: x, y: y, width: panelWidth, height: panelHeight), display: true)
+        let y = screenFrame.maxY - panelSize.height - 12
+        panel.setFrame(NSRect(origin: NSPoint(x: x, y: y), size: panelSize), display: true)
     }
 }

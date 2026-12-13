@@ -144,6 +144,12 @@ final class AudioRecorder: ObservableObject {
         self.isRecording = true
     }
 
+    /// Recent audio of the running recording, for the live preview.
+    func liveSnapshot() -> LiveAudio? {
+        guard isRecording else { return nil }
+        return tapState?.liveSnapshot()
+    }
+
     /// Always ends the recording, even when the system already stopped the
     /// engine (device change mid-dictation); what was captured is returned.
     func stop() -> Recording? {
@@ -211,6 +217,14 @@ private final class AudioTapState: @unchecked Sendable {
     private let requestedAt: Date
     private var loggedFirstBuffer = false
 
+    /// Mono copy of the most recent audio for the live preview, bounded to
+    /// `liveWindowSeconds`. Guarded by `liveLock` (written on the audio thread).
+    private let liveLock = NSLock()
+    private var liveSamples: [Float] = []
+    private var liveSampleRate: Double = 0
+    private var liveTotalFrames = 0
+    static let liveWindowSeconds: Double = 20
+
     init(file: AVAudioFile, requestedAt: Date) {
         self.file = file
         self.requestedAt = requestedAt
@@ -236,6 +250,8 @@ private final class AudioTapState: @unchecked Sendable {
             updateLevel(max(0.0, min(1.0, rms * 6.0)))
         }
 
+        appendLive(buffer)
+
         guard let bufferCopy = buffer.copy() as? AVAudioPCMBuffer else { return }
         queue.async { [weak self] in
             guard let file = self?.file else { return }
@@ -243,11 +259,56 @@ private final class AudioTapState: @unchecked Sendable {
         }
     }
 
+    private func appendLive(_ buffer: AVAudioPCMBuffer) {
+        guard let data = buffer.floatChannelData else { return }
+        let channels = Int(buffer.format.channelCount)
+        let length = Int(buffer.frameLength)
+        guard channels > 0, length > 0 else { return }
+        var mono = [Float](repeating: 0, count: length)
+        let scale = 1 / Float(channels)
+        for channel in 0..<channels {
+            let samples = data[channel]
+            for i in 0..<length { mono[i] += samples[i] * scale }
+        }
+
+        liveLock.lock()
+        defer { liveLock.unlock() }
+        liveSampleRate = buffer.format.sampleRate
+        liveSamples.append(contentsOf: mono)
+        liveTotalFrames += length
+        let limit = Int(liveSampleRate * Self.liveWindowSeconds)
+        if liveSamples.count > limit + 48_000 {
+            liveSamples.removeFirst(liveSamples.count - limit)
+        }
+    }
+
+    /// Latest audio (at most the live window) and whether older audio was dropped.
+    func liveSnapshot() -> LiveAudio? {
+        liveLock.lock()
+        defer { liveLock.unlock() }
+        guard liveSampleRate > 0, !liveSamples.isEmpty else { return nil }
+        let limit = Int(liveSampleRate * Self.liveWindowSeconds)
+        let samples = liveSamples.count > limit ? Array(liveSamples.suffix(limit)) : liveSamples
+        return LiveAudio(
+            samples: samples,
+            sampleRate: liveSampleRate,
+            totalFrames: liveTotalFrames,
+            isTruncated: liveTotalFrames > samples.count
+        )
+    }
+
     func finish() {
         // Runs on the writer queue so in-flight writes finish and no block
         // reads `file` while it is released.
         queue.sync { file = nil }
     }
+}
+
+struct LiveAudio: Sendable {
+    let samples: [Float]
+    let sampleRate: Double
+    let totalFrames: Int
+    let isTruncated: Bool
 }
 
 struct Recording {

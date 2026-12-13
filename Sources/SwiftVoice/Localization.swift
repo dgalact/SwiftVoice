@@ -735,6 +735,16 @@ final class LocalizationManager: ObservableObject, @unchecked Sendable {
             "ru": "Убирает из записи музыку и видео из динамиков Mac, но запись начинается через 2–4 с после нажатия.",
             "uk": "Прибирає із запису музику та відео з динаміків Mac, але запис починається через 2–4 с після натискання."
         ],
+        "lbl_live_preview": [
+            "en": "Show text while speaking",
+            "ru": "Показывать текст во время речи",
+            "uk": "Показувати текст під час мовлення"
+        ],
+        "hint_live_preview": [
+            "en": "Parakeet only. The preview may differ slightly from the inserted text, which is recognized from the whole recording.",
+            "ru": "Только для Parakeet. Предпросмотр может немного отличаться от вставленного текста: он распознаётся по всей записи.",
+            "uk": "Лише для Parakeet. Попередній перегляд може трохи відрізнятися від вставленого тексту: він розпізнається з усього запису."
+        ],
         "err_acc_perm": [
             "en": "Grant SwiftVoice control access in Privacy & Security → Accessibility.",
             "ru": "Разреши SwiftVoice управлять компьютером в Privacy & Security → Accessibility.",

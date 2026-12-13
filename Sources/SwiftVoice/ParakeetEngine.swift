@@ -51,6 +51,9 @@ final class ParakeetEngine: ObservableObject {
     /// after its last transcription finishes.
     private var activeTranscriptions: [ObjectIdentifier: Int] = [:]
     private var managersAwaitingCleanup: [ObjectIdentifier: AsrManager] = [:]
+    /// AsrManager is an actor with suspension points inside `transcribe`, so
+    /// overlapping calls could interleave; every call is queued behind the last.
+    private var queueTail: Task<Void, Never>?
 
     private init() {}
 
@@ -161,23 +164,15 @@ final class ParakeetEngine: ObservableObject {
         let manager = try await prepare()
         let key = ObjectIdentifier(manager)
         activeTranscriptions[key, default: 0] += 1
-        defer {
-            activeTranscriptions[key, default: 1] -= 1
-            if activeTranscriptions[key] == 0 {
-                activeTranscriptions[key] = nil
-                if let pending = managersAwaitingCleanup.removeValue(forKey: key) {
-                    Task { await pending.cleanup() }
-                }
-            }
-        }
+        defer { finishTranscription(key) }
 
         let entries = dictionary.filter { !$0.canonical.isEmpty }
         let signature = entries.map { ([$0.canonical] + $0.aliases).joined(separator: "\u{1F}") }
+        var vocabulary: [CustomVocabularyTerm]?
         if signature != vocabularySignature, manager === self.manager {
-            let vocabulary = entries.map {
+            vocabulary = entries.map {
                 CustomVocabularyTerm(text: $0.canonical, aliases: $0.aliases.isEmpty ? nil : $0.aliases)
             }
-            await manager.setCustomVocabulary(vocabulary)
             vocabularySignature = signature
         }
 
@@ -186,13 +181,68 @@ final class ParakeetEngine: ObservableObject {
         }.value
         guard !samples.isEmpty else { throw DictationError.emptyTranscription }
 
-        var state = TdtDecoderState.make()
-        let result = try await manager.transcribe(
-            samples,
-            decoderState: &state,
-            language: language.fluidLanguage
+        return try await runSerially(
+            manager: manager,
+            samples: samples,
+            language: language,
+            vocabulary: vocabulary
         )
-        return result.text
+    }
+
+    /// Recognizes the audio captured so far for the live preview. Never loads
+    /// a model: returns nil when none is resident.
+    func previewTranscribe(_ audio: LiveAudio, language: RecognitionLanguage) async -> String? {
+        guard let manager, loadedModel == DictationSettings.parakeetModel else { return nil }
+        let samples: [Float]
+        do {
+            samples = try await Task.detached(priority: .userInitiated) {
+                try MonoAudioLoader.resampleTo16k(audio.samples, sampleRate: audio.sampleRate)
+            }.value
+        } catch {
+            return nil
+        }
+        guard samples.count >= 8_000 else { return nil }
+
+        let key = ObjectIdentifier(manager)
+        activeTranscriptions[key, default: 0] += 1
+        defer { finishTranscription(key) }
+        return try? await runSerially(manager: manager, samples: samples, language: language)
+    }
+
+    private func runSerially(
+        manager: AsrManager,
+        samples: [Float],
+        language: RecognitionLanguage,
+        vocabulary: [CustomVocabularyTerm]? = nil
+    ) async throws -> String {
+        let previous = queueTail
+        let fluidLanguage = language.fluidLanguage
+        let task = Task<String, Error> {
+            await previous?.value
+            // Vocabulary changes only between transcriptions, never during one.
+            if let vocabulary {
+                await manager.setCustomVocabulary(vocabulary)
+            }
+            var state = TdtDecoderState.make()
+            let result = try await manager.transcribe(
+                samples,
+                decoderState: &state,
+                language: fluidLanguage
+            )
+            return result.text
+        }
+        queueTail = Task { _ = try? await task.value }
+        return try await task.value
+    }
+
+    private func finishTranscription(_ key: ObjectIdentifier) {
+        activeTranscriptions[key, default: 1] -= 1
+        if activeTranscriptions[key] == 0 {
+            activeTranscriptions[key] = nil
+            if let pending = managersAwaitingCleanup.removeValue(forKey: key) {
+                Task { await pending.cleanup() }
+            }
+        }
     }
 }
 

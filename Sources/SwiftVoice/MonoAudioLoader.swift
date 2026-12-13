@@ -119,6 +119,50 @@ enum MonoAudioLoader {
         return result
     }
 
+    /// Resamples in-memory mono audio to 16 kHz (live preview).
+    static func resampleTo16k(_ samples: [Float], sampleRate: Double) throws -> [Float] {
+        guard !samples.isEmpty else { return [] }
+        if sampleRate == 16_000 { return samples }
+        guard let sourceFormat = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false),
+              let targetFormat = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false),
+              let converter = AVAudioConverter(from: sourceFormat, to: targetFormat),
+              let input = AVAudioPCMBuffer(pcmFormat: sourceFormat, frameCapacity: AVAudioFrameCount(samples.count))
+        else { return [] }
+        samples.withUnsafeBufferPointer { pointer in
+            input.floatChannelData![0].update(from: pointer.baseAddress!, count: samples.count)
+        }
+        input.frameLength = AVAudioFrameCount(samples.count)
+
+        let capacity = AVAudioFrameCount(Double(samples.count) * 16_000 / sampleRate) + 1024
+        guard let output = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity) else { return [] }
+        var consumed = false
+        var result: [Float] = []
+        while true {
+            output.frameLength = 0
+            var conversionError: NSError?
+            let status = converter.convert(to: output, error: &conversionError) { _, inputStatus in
+                if consumed {
+                    inputStatus.pointee = .endOfStream
+                    return nil
+                }
+                consumed = true
+                inputStatus.pointee = .haveData
+                return input
+            }
+            if status == .error {
+                throw conversionError ?? NSError(domain: "SwiftVoice.MonoAudioLoader", code: -1)
+            }
+            if output.frameLength > 0 {
+                result.append(contentsOf: UnsafeBufferPointer(
+                    start: output.floatChannelData![0], count: Int(output.frameLength)))
+            }
+            if status == .endOfStream || (status == .inputRanDry && consumed) { break }
+        }
+        return result
+    }
+
     /// Channels whose RMS is at least 1/100 of the loudest channel. Falls back
     /// to all channels for silent files.
     private static func activeChannelIndices(_ file: AVAudioFile) throws -> [Int] {

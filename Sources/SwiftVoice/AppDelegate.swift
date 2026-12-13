@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let dictionaryStore = DictionaryStore()
     private let liveTranscriptionWindow = LiveTranscriptionWindowController()
     private var liveProcessingTask: Task<Void, Never>?
+    private var livePreviewTask: Task<Void, Never>?
     private var settingsWindowController: SettingsWindowController?
     private var eventTap: CFMachPort?
     private var eventTapSource: CFRunLoopSource?
@@ -449,7 +450,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             recordingMode = mode
             systemAudioMenuItem.isEnabled = false
+            DictationOverlayManager.shared.liveText.reset()
             DictationOverlayManager.shared.showRecording(recorder: recorder)
+            startLivePreview()
             let loc = LocalizationManager.shared
             if mode == .continuous {
                 toggleMenuItem.title = loc.string("menu_continuous_stop")
@@ -466,6 +469,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
+        stopLivePreview()
         guard let recording = recorder.stop() else {
             recordingMode = nil
             DictationOverlayManager.shared.hide()
@@ -599,6 +603,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             try? FileManager.default.removeItem(at: recording.url)
             finishTranscriptionUI()
         }
+    }
+
+    /// While recording, re-recognizes the latest audio about every 0.4 s and
+    /// shows it in the HUD. The inserted text still comes from the full
+    /// recording after the hotkey is released.
+    private func startLivePreview() {
+        stopLivePreview()
+        guard DictationSettings.engine == .parakeet,
+              DictationSettings.livePreview,
+              DictationOverlayManager.shared.isEnabled
+        else { return }
+
+        livePreviewTask = Task { [weak self] in
+            var lastFrames = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(400))
+                guard !Task.isCancelled, let self,
+                      let audio = self.recorder.liveSnapshot(),
+                      audio.totalFrames != lastFrames,
+                      Double(audio.samples.count) >= audio.sampleRate * 0.5
+                else { continue }
+                lastFrames = audio.totalFrames
+                let text = await ParakeetEngine.shared.previewTranscribe(
+                    audio,
+                    language: DictationSettings.language
+                )
+                guard !Task.isCancelled, self.recorder.isRecording,
+                      let text = text?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !text.isEmpty
+                else { continue }
+                let live = DictationOverlayManager.shared.liveText
+                live.text = text
+                live.isTruncated = audio.isTruncated
+            }
+        }
+    }
+
+    private func stopLivePreview() {
+        livePreviewTask?.cancel()
+        livePreviewTask = nil
     }
 
     private func recognize(_ url: URL, dictionary: [DictionaryEntry]) async throws -> String {

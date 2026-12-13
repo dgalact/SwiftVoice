@@ -50,6 +50,14 @@ enum DictationSettings {
     static let soundsKey = "playDictationSounds"
     static let aiCleanupKey = "aiCleanupEnabled"
     static let echoCancellationKey = "echoCancellationEnabled"
+    static let livePreviewKey = "livePreviewEnabled"
+
+    /// Show recognized text in the HUD while speaking (Parakeet only).
+    static var livePreview: Bool {
+        UserDefaults.standard.object(forKey: livePreviewKey) == nil
+            ? true
+            : UserDefaults.standard.bool(forKey: livePreviewKey)
+    }
 
     /// Off by default: Apple voice processing adds several seconds to recording start.
     static var echoCancellation: Bool {

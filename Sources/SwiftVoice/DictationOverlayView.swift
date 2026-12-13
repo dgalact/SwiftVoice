@@ -6,12 +6,60 @@ enum OverlayState: Equatable {
     case message(String, isError: Bool)
 }
 
+@MainActor
+final class LiveTextModel: ObservableObject {
+    @Published var text = ""
+    @Published var isTruncated = false
+
+    func reset() {
+        text = ""
+        isTruncated = false
+    }
+}
+
 struct DictationOverlayView: View {
     @ObservedObject var recorder: AudioRecorder
+    @ObservedObject var liveText: LiveTextModel
     @ObservedObject private var loc = LocalizationManager.shared
     var state: OverlayState
 
+    private var showsLiveText: Bool {
+        !liveText.text.isEmpty && (state == .recording || state == .transcribing)
+    }
+
     var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            statusRow
+            if showsLiveText {
+                Text((liveText.isTruncated ? "… " : "") + liveText.text)
+                    .font(.system(size: 14))
+                    .foregroundStyle(.primary)
+                    .lineLimit(3)
+                    .truncationMode(.head)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: 480, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background {
+            RoundedRectangle(cornerRadius: showsLiveText ? 16 : 22, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: showsLiveText ? 16 : 22, style: .continuous)
+                        .stroke(Color.white.opacity(0.15), lineWidth: 1)
+                )
+        }
+        .shadow(color: Color.black.opacity(0.25), radius: 10, x: 0, y: 4)
+        .animation(.easeOut(duration: 0.15), value: liveText.text)
+        // The panel is larger than the HUD; keep the HUD at its top centre.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .padding(.top, 4)
+    }
+
+    @ViewBuilder
+    private var statusRow: some View {
         HStack(spacing: 12) {
             if state == .recording {
                 ZStack {
@@ -55,16 +103,5 @@ struct DictationOverlayView: View {
                     .foregroundStyle(.primary)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background {
-            Capsule()
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    Capsule()
-                        .stroke(Color.white.opacity(0.15), lineWidth: 1)
-                )
-        }
-        .shadow(color: Color.black.opacity(0.25), radius: 10, x: 0, y: 4)
     }
 }

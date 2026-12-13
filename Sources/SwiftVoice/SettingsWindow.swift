@@ -75,6 +75,7 @@ private struct GeneralSettingsView: View {
     @State private var loginItemError: String?
     @AppStorage(DictationSettings.insertionModeKey) private var insertionMode = TextInsertionMode.paste.rawValue
     @AppStorage(DictationSettings.soundsKey) private var playSounds = true
+    @AppStorage(DictationSettings.livePreviewKey) private var livePreview = true
     @AppStorage(DictationSettings.echoCancellationKey) private var echoCancellation = false
 
     var body: some View {
@@ -111,6 +112,12 @@ private struct GeneralSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
                 Toggle(loc.string("lbl_show_overlay"), isOn: $showDictationOverlay)
+                if showDictationOverlay {
+                    Toggle(loc.string("lbl_live_preview"), isOn: $livePreview)
+                    Text(loc.string("hint_live_preview"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Toggle(loc.string("lbl_sounds"), isOn: $playSounds)
                 Picker(loc.string("lbl_insertion_mode"), selection: $insertionMode) {
                     Text(loc.string("val_insert_paste")).tag(TextInsertionMode.paste.rawValue)
