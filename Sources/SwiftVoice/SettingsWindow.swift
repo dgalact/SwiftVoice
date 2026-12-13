@@ -73,6 +73,8 @@ private struct GeneralSettingsView: View {
     @State private var launchAtLogin = false
     @State private var loginItemStatus = ""
     @State private var loginItemError: String?
+    @AppStorage(DictationSettings.insertionModeKey) private var insertionMode = TextInsertionMode.paste.rawValue
+    @AppStorage(DictationSettings.soundsKey) private var playSounds = true
 
     var body: some View {
         Form {
@@ -108,6 +110,11 @@ private struct GeneralSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
                 Toggle(loc.string("lbl_show_overlay"), isOn: $showDictationOverlay)
+                Toggle(loc.string("lbl_sounds"), isOn: $playSounds)
+                Picker(loc.string("lbl_insertion_mode"), selection: $insertionMode) {
+                    Text(loc.string("val_insert_paste")).tag(TextInsertionMode.paste.rawValue)
+                    Text(loc.string("val_insert_type")).tag(TextInsertionMode.type.rawValue)
+                }
                 LabeledContent(loc.string("lbl_processing")) {
                     Text(loc.string("val_processing"))
                 }
@@ -327,17 +334,82 @@ private struct RecognitionSettingsView: View {
     @ObservedObject private var downloader = ModelDownloader.shared
     @AppStorage(Settings.modelPathKey) private var modelPath = ""
     @State private var selectedPreset: ModelPreset = .largeV3Turbo
+    @ObservedObject private var parakeet = ParakeetEngine.shared
+    @AppStorage(DictationSettings.engineKey) private var engine = SpeechEngine.parakeet.rawValue
+    @AppStorage(DictationSettings.parakeetModelKey) private var parakeetModel = ParakeetModel.v3.rawValue
+    @AppStorage(DictationSettings.languageKey) private var language = RecognitionLanguage.auto.rawValue
+    @AppStorage(DictationSettings.aiCleanupKey) private var aiCleanup = false
+    @State private var parakeetDownloaded = false
+
+    private var selectedParakeetModel: ParakeetModel {
+        ParakeetModel(rawValue: parakeetModel) ?? .v3
+    }
 
     var body: some View {
         Form {
             Section(loc.string("sec_engine")) {
-                LabeledContent("whisper.cpp") {
-                    Text("v1.9.2 · \(loc.string("engine_bundled"))")
-                        .foregroundStyle(.secondary)
+                Picker(loc.string("lbl_engine"), selection: $engine) {
+                    ForEach(SpeechEngine.allCases) { engine in
+                        Text(engine.displayName).tag(engine.rawValue)
+                    }
                 }
+                .onChange(of: engine) { _, newValue in
+                    if newValue == SpeechEngine.parakeet.rawValue {
+                        parakeet.warmUpIfPossible()
+                    } else {
+                        parakeet.unload()
+                    }
+                }
+
+                if engine == SpeechEngine.parakeet.rawValue {
+                    Picker(loc.string("lbl_parakeet_model"), selection: $parakeetModel) {
+                        ForEach(ParakeetModel.allCases) { model in
+                            Text(model.displayName).tag(model.rawValue)
+                        }
+                    }
+                    .onChange(of: parakeetModel) { _, _ in
+                        parakeetDownloaded = selectedParakeetModel.isDownloaded
+                        parakeet.unload()
+                        parakeet.warmUpIfPossible()
+                    }
+                    parakeetStatusRow
+                    Text(loc.string("hint_parakeet"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    LabeledContent("whisper.cpp") {
+                        Text("v1.9.2 · \(loc.string("engine_bundled"))")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Picker(loc.string("lbl_recognition_language"), selection: $language) {
+                    ForEach(RecognitionLanguage.allCases) { language in
+                        Text(language.displayName(loc)).tag(language.rawValue)
+                    }
+                }
+                Text(loc.string("hint_recognition_language"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Toggle(loc.string("lbl_ai_cleanup"), isOn: $aiCleanup)
+                    .disabled(TextCleanup.aiAvailability() != .available && !aiCleanup)
+                if case let .unavailable(reason) = TextCleanup.aiAvailability() {
+                    Text("\(loc.string("val_ai_unavailable")) \(reason)")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                Text(loc.string("hint_ai_cleanup"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
-            Section(loc.string("sec_model")) {
+            Section(loc.string("sec_whisper_model")) {
+                if engine == SpeechEngine.parakeet.rawValue {
+                    Text(loc.string("hint_whisper_still_used"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Picker(loc.string("sec_model"), selection: $selectedPreset) {
                     ForEach(ModelPreset.allCases) { preset in
                         Text(preset.displayName).tag(preset)
@@ -416,9 +488,6 @@ private struct RecognitionSettingsView: View {
                     )
                 }
 
-                LabeledContent(loc.string("lbl_language_detect")) {
-                    Text(loc.string("val_auto_detect"))
-                }
             }
 
             Section(loc.string("sec_privacy")) {
@@ -428,10 +497,49 @@ private struct RecognitionSettingsView: View {
         }
         .formStyle(.grouped)
         .onAppear {
+            parakeetDownloaded = selectedParakeetModel.isDownloaded
             selectedPreset = ModelPreset.detectPreset(forPath: modelPath)
             if selectedPreset != .custom, let expectedURL = selectedPreset.expectedURL {
                 modelPath = expectedURL.path
             }
+        }
+    }
+
+    @ViewBuilder
+    private var parakeetStatusRow: some View {
+        HStack {
+            if parakeet.loadedModel == selectedParakeetModel {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                Text(loc.string("lbl_status_loaded")).font(.caption).foregroundStyle(.secondary)
+            } else if parakeetDownloaded {
+                Image(systemName: "checkmark.circle").foregroundStyle(.green)
+                Text(loc.string("lbl_status_ready")).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button(loc.string("btn_load_model")) {
+                    Task { try? await parakeet.prepare(selectedParakeetModel) }
+                }
+                .font(.caption)
+            } else {
+                Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
+                Text(loc.string("lbl_status_not_downloaded")).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                if !parakeet.isDownloading {
+                    Button(loc.string("btn_download_model")) {
+                        Task {
+                            try? await parakeet.prepare(selectedParakeetModel)
+                            parakeetDownloaded = selectedParakeetModel.isDownloaded
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .font(.caption)
+                }
+            }
+        }
+        if parakeet.isDownloading {
+            ProgressView(value: parakeet.downloadProgress)
+        }
+        if let error = parakeet.errorMessage {
+            Text(error).font(.caption2).foregroundStyle(.red)
         }
     }
 

@@ -24,7 +24,11 @@ struct WhisperTranscriber {
             && FileManager.default.fileExists(atPath: modelPath)
     }
 
-    func transcribe(_ audioURL: URL, dictionary: [DictionaryEntry]) async throws -> String {
+    func transcribe(
+        _ audioURL: URL,
+        dictionary: [DictionaryEntry],
+        language: RecognitionLanguage = .auto
+    ) async throws -> String {
         guard let executablePath, let modelPath, isConfigured else {
             throw DictationError.missingConfiguration
         }
@@ -46,7 +50,7 @@ struct WhisperTranscriber {
         var arguments = [
             "-m", modelPath,
             "-f", audioURL.path,
-            "-l", "auto",
+            "-l", language.whisperCode,
             "-otxt",
             "-of", outputPrefix.path,
             "-nt",
@@ -88,7 +92,7 @@ struct WhisperTranscriber {
         let cleaned = rawText
             .replacingOccurrences(of: #"\[[^\]]+\]"#, with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let text = normalize(cleaned, with: dictionary)
+        let text = Self.normalize(cleaned, with: dictionary)
 
         guard !text.isEmpty else {
             throw DictationError.emptyTranscription
@@ -96,7 +100,7 @@ struct WhisperTranscriber {
         return text
     }
 
-    private func normalize(_ text: String, with dictionary: [DictionaryEntry]) -> String {
+    static func normalize(_ text: String, with dictionary: [DictionaryEntry]) -> String {
         var result = text
         for entry in dictionary where !entry.canonical.isEmpty {
             let variants = ([entry.canonical.lowercased()] + entry.aliases)

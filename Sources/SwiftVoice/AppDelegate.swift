@@ -46,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         requestPermissions()
         installPushToTalkWhenAuthorized()
         refreshConfigurationStatus()
+        ParakeetEngine.shared.warmUpIfPossible()
 
         LocalizationManager.shared.$language
             .receive(on: RunLoop.main)
@@ -423,14 +424,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private var isDictationConfigured: Bool {
+        switch DictationSettings.engine {
+        case .parakeet: return ParakeetEngine.shared.isConfigured
+        case .whisper: return transcriber.isConfigured
+        }
+    }
+
     private func startRecording(mode: RecordingMode) {
-        guard transcriber.isConfigured else {
+        guard isDictationConfigured else {
             presentConfigurationError()
             return
         }
 
         do {
             try recorder.start()
+            DictationSounds.playStart()
+            if DictationSettings.engine == .parakeet {
+                ParakeetEngine.shared.warmUpIfPossible()
+            }
+            if DictationSettings.aiCleanupEnabled {
+                TextCleanup.prewarm()
+            }
             recordingMode = mode
             systemAudioMenuItem.isEnabled = false
             DictationOverlayManager.shared.showRecording(recorder: recorder)
@@ -454,6 +469,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DictationOverlayManager.shared.hide()
             return
         }
+        DictationSounds.playStop()
         recordingMode = nil
         transcribe(
             recording,
@@ -495,7 +511,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 lastTranscription = finalText
                 copyLastTextMenuItem.isEnabled = true
                 copyTextToPasteboard(finalText)
-                try TextInjector.type(finalText)
+                try await TextInjector.insert(finalText, restoreClipboard: false)
                 liveTranscriptionWindow.finish()
                 WhisperServerManager.shared.stop()
                 DictationOverlayManager.shared.hide()
@@ -547,9 +563,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setState(title: loc.string("menu_transcribing"), symbol: "ellipsis.circle")
 
         Task {
-            defer {
-                DictationOverlayManager.shared.hide()
-            }
             do {
                 guard recording.duration >= 0.5 else {
                     throw DictationError.recordingTooShort
@@ -557,23 +570,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if preserveDiagnosticAudio {
                     try preserveDiagnosticRecording(recording.url)
                 }
-                let text = try await transcriber.transcribe(
-                    recording.url,
-                    dictionary: dictionary
+                let started = Date()
+                let raw = try await recognize(recording.url, dictionary: dictionary)
+                let recognized = Date()
+                let text = await TextCleanup.clean(raw, useAI: DictationSettings.aiCleanupEnabled)
+                NSLog(
+                    "SwiftVoice: %@ %.2fs audio, recognition %.2fs, cleanup %.2fs",
+                    DictationSettings.engine.rawValue,
+                    recording.duration,
+                    recognized.timeIntervalSince(started),
+                    Date().timeIntervalSince(recognized)
                 )
                 lastTranscription = text
                 copyLastTextMenuItem.isEnabled = true
+                DictationOverlayManager.shared.hide()
                 if copyToPasteboard {
                     copyTextToPasteboard(text)
                 }
-                try TextInjector.type(text)
+                try await TextInjector.insert(text, restoreClipboard: !copyToPasteboard)
                 setState(title: loc.string("menu_ready"), symbol: "checkmark.circle")
             } catch {
-                showError("SwiftVoice", details: error.localizedDescription)
+                reportDictationError(error)
             }
 
             try? FileManager.default.removeItem(at: recording.url)
             finishTranscriptionUI()
+        }
+    }
+
+    private func recognize(_ url: URL, dictionary: [DictionaryEntry]) async throws -> String {
+        let language = DictationSettings.language
+        switch DictationSettings.engine {
+        case .whisper:
+            return try await transcriber.transcribe(url, dictionary: dictionary, language: language)
+        case .parakeet:
+            let raw = try await ParakeetEngine.shared.transcribe(
+                url,
+                language: language,
+                dictionary: dictionary
+            )
+            let text = WhisperTranscriber.normalize(
+                raw.trimmingCharacters(in: .whitespacesAndNewlines),
+                with: dictionary
+            )
+            guard !text.isEmpty else { throw DictationError.emptyTranscription }
+            return text
+        }
+    }
+
+    /// Dictation problems that need no user action are shown in the HUD
+    /// instead of a modal alert; permission and setup problems stay modal.
+    private func reportDictationError(_ error: Error) {
+        switch error as? DictationError {
+        case .recordingTooShort:
+            DictationOverlayManager.shared.hide()
+        case .emptyTranscription, .transcriptionFailed, .recordingFailed:
+            DictationSounds.playError()
+            DictationOverlayManager.shared.showMessage(
+                error.localizedDescription,
+                recorder: recorder
+            )
+        case .accessibilityPermissionMissing, .microphonePermissionMissing, .missingConfiguration:
+            DictationOverlayManager.shared.hide()
+            showError("SwiftVoice", details: error.localizedDescription)
+        case nil:
+            DictationSounds.playError()
+            DictationOverlayManager.shared.showMessage(
+                error.localizedDescription,
+                recorder: recorder,
+                duration: 4
+            )
         }
     }
 
@@ -690,7 +756,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func refreshConfigurationStatus() {
         let loc = LocalizationManager.shared
-        if transcriber.isConfigured {
+        if isDictationConfigured {
             setState(title: loc.string("menu_ready"), symbol: "waveform.circle")
         } else {
             setState(title: loc.string("err_missing_config"), symbol: "exclamationmark.circle")
@@ -717,5 +783,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alert.informativeText = details
         alert.alertStyle = .warning
         alert.runModal()
+    }
+}
+
+@MainActor
+enum DictationSounds {
+    static func playStart() { play("Tink") }
+    static func playStop() { play("Pop") }
+    static func playError() { play("Funk") }
+
+    private static func play(_ name: String) {
+        guard DictationSettings.playSounds, let sound = NSSound(named: NSSound.Name(name)) else { return }
+        sound.volume = 0.4
+        sound.stop()
+        sound.play()
     }
 }

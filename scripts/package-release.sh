@@ -38,6 +38,7 @@ codesign --verify --deep --strict "$verified_app"
 "$verified_app/Contents/MacOS/whisper-cli" --help >/dev/null 2>&1
 cmp "$project_dir/LICENSE" "$verified_app/Contents/Resources/Licenses/SwiftVoice-LICENSE.txt"
 cmp "$project_dir/vendor/whisper.cpp/LICENSE" "$verified_app/Contents/Resources/Licenses/whisper.cpp-LICENSE.txt"
+cmp "$project_dir/.build/checkouts/FluidAudio/LICENSE" "$verified_app/Contents/Resources/Licenses/FluidAudio-LICENSE.txt"
 verified_version=$(plutil -extract CFBundleShortVersionString raw "$verified_app/Contents/Info.plist")
 if [[ "$verified_version" != "$version" ]]; then
   echo "Release version mismatch: expected $version, got $verified_version" >&2

@@ -1,8 +1,9 @@
 import SwiftUI
 
-enum OverlayState {
+enum OverlayState: Equatable {
     case recording
     case transcribing
+    case message(String, isError: Bool)
 }
 
 struct DictationOverlayView: View {
@@ -37,6 +38,14 @@ struct DictationOverlayView: View {
                 Text(loc.string("menu_recording"))
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.primary)
+            } else if case let .message(text, isError) = state {
+                Image(systemName: isError ? "exclamationmark.triangle.fill" : "info.circle.fill")
+                    .foregroundStyle(isError ? Color.orange : Color.secondary)
+                Text(text)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             } else {
                 ProgressView()
                     .controlSize(.small)

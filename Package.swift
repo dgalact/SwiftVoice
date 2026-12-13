@@ -8,9 +8,15 @@ let package = Package(
     products: [
         .executable(name: "SwiftVoice", targets: ["SwiftVoice"])
     ],
+    dependencies: [
+        .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.7", traits: [])
+    ],
     targets: [
         .executableTarget(
             name: "SwiftVoice",
+            dependencies: [
+                .product(name: "FluidAudio", package: "FluidAudio")
+            ],
             path: "Sources/SwiftVoice",
             linkerSettings: [
                 .linkedFramework("AppKit"),
