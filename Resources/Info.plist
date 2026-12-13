@@ -2,33 +2,33 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleDevelopmentRegion</key>
-    <string>ru</string>
-    <key>CFBundleDisplayName</key>
-    <string>SwiftVoice</string>
-    <key>CFBundleExecutable</key>
-    <string>SwiftVoice</string>
-    <key>CFBundleIdentifier</key>
-    <string>org.swiftvoice.mac</string>
-    <key>CFBundleIconFile</key>
-    <string>SwiftVoiceIcon</string>
-    <key>CFBundleInfoDictionaryVersion</key>
-    <string>6.0</string>
-    <key>CFBundleName</key>
-    <string>SwiftVoice</string>
-    <key>CFBundlePackageType</key>
-    <string>APPL</string>
-    <key>CFBundleShortVersionString</key>
-    <string>1.4.2</string>
-    <key>CFBundleVersion</key>
-    <string>6</string>
-    <key>LSMinimumSystemVersion</key>
-    <string>27.0</string>
-    <key>LSUIElement</key>
-    <true/>
-    <key>NSMicrophoneUsageDescription</key>
-    <string>SwiftVoice использует микрофон только во время диктовки.</string>
-    <key>NSScreenCaptureUsageDescription</key>
-    <string>SwiftVoice записывает системный звук только после запуска соответствующего режима.</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>ru</string>
+	<key>CFBundleDisplayName</key>
+	<string>SwiftVoice</string>
+	<key>CFBundleExecutable</key>
+	<string>SwiftVoice</string>
+	<key>CFBundleIconFile</key>
+	<string>SwiftVoiceIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>org.swiftvoice.mac</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>SwiftVoice</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.5.0</string>
+	<key>CFBundleVersion</key>
+	<string>7</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>27.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>SwiftVoice использует микрофон только во время диктовки.</string>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>SwiftVoice записывает системный звук только после запуска соответствующего режима.</string>
 </dict>
 </plist>
