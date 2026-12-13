@@ -725,6 +725,16 @@ final class LocalizationManager: ObservableObject, @unchecked Sendable {
             "ru": "Загрузить сейчас",
             "uk": "Завантажити зараз"
         ],
+        "lbl_echo_cancellation": [
+            "en": "Echo cancellation (slow start)",
+            "ru": "Эхоподавление (медленный старт)",
+            "uk": "Придушення відлуння (повільний старт)"
+        ],
+        "hint_echo_cancellation": [
+            "en": "Cuts music and video playing from the Mac speakers out of the recording, but recording starts 2–4 s after the hotkey.",
+            "ru": "Убирает из записи музыку и видео из динамиков Mac, но запись начинается через 2–4 с после нажатия.",
+            "uk": "Прибирає із запису музику та відео з динаміків Mac, але запис починається через 2–4 с після натискання."
+        ],
         "err_acc_perm": [
             "en": "Grant SwiftVoice control access in Privacy & Security → Accessibility.",
             "ru": "Разреши SwiftVoice управлять компьютером в Privacy & Security → Accessibility.",

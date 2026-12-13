@@ -47,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         installPushToTalkWhenAuthorized()
         refreshConfigurationStatus()
         ParakeetEngine.shared.warmUpIfPossible()
+        recorder.prewarm()
 
         LocalizationManager.shared.$language
             .receive(on: RunLoop.main)

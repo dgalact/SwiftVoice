@@ -49,6 +49,12 @@ enum DictationSettings {
     static let insertionModeKey = "textInsertionMode"
     static let soundsKey = "playDictationSounds"
     static let aiCleanupKey = "aiCleanupEnabled"
+    static let echoCancellationKey = "echoCancellationEnabled"
+
+    /// Off by default: Apple voice processing adds several seconds to recording start.
+    static var echoCancellation: Bool {
+        UserDefaults.standard.bool(forKey: echoCancellationKey)
+    }
 
     static var engine: SpeechEngine {
         UserDefaults.standard.string(forKey: engineKey).flatMap(SpeechEngine.init) ?? .parakeet

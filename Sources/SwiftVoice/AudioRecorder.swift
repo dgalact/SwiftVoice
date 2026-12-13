@@ -11,19 +11,77 @@ final class AudioRecorder: ObservableObject {
     @Published var audioLevel: Float = 0.0
     @Published var isRecording = false
 
+    /// Engine kept prepared between dictations (only without voice processing),
+    /// so pressing the hotkey does not pay engine setup time.
+    private var preparedEngine: AVAudioEngine?
+    private var preparedDeviceID: UInt32?
+    private var configurationObserver: NSObjectProtocol?
+
+    /// Builds the input engine ahead of the first dictation.
+    func prewarm() {
+        guard !isRecording,
+              AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+              !wantsVoiceProcessing else { return }
+        _ = try? reusableEngine()
+    }
+
+    private var wantsVoiceProcessing: Bool {
+        DictationSettings.echoCancellation && !AudioDevices.isCurrentInputBluetoothOrHeadset()
+    }
+
+    private func reusableEngine() throws -> AVAudioEngine {
+        let deviceID = AudioDevices.defaultInputDevice().map { UInt32($0.id) }
+        if let preparedEngine, preparedDeviceID == deviceID {
+            return preparedEngine
+        }
+        discardPreparedEngine()
+        let engine = AVAudioEngine()
+        _ = engine.inputNode
+        engine.prepare()
+        preparedEngine = engine
+        preparedDeviceID = deviceID
+        configurationObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.isRecording else { return }
+                self.discardPreparedEngine()
+            }
+        }
+        return engine
+    }
+
+    private func discardPreparedEngine() {
+        if let configurationObserver {
+            NotificationCenter.default.removeObserver(configurationObserver)
+        }
+        configurationObserver = nil
+        preparedEngine?.stop()
+        preparedEngine = nil
+        preparedDeviceID = nil
+    }
+
     func start() throws {
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
             throw DictationError.microphonePermissionMissing
         }
 
         stopEngine()
+        let requestedAt = Date()
 
-        let engine = AVAudioEngine()
-        let inputNode = engine.inputNode
-
-        if !AudioDevices.isCurrentInputBluetoothOrHeadset() {
-            try? inputNode.setVoiceProcessingEnabled(true)
+        let engine: AVAudioEngine
+        if wantsVoiceProcessing {
+            // Voice processing (echo cancellation) takes seconds to initialize
+            // and changes the input format, so it gets a fresh engine each time.
+            discardPreparedEngine()
+            engine = AVAudioEngine()
+            try? engine.inputNode.setVoiceProcessingEnabled(true)
+        } else {
+            engine = try reusableEngine()
         }
+        let inputNode = engine.inputNode
 
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("swiftvoice-\(UUID().uuidString)")
@@ -31,11 +89,12 @@ final class AudioRecorder: ObservableObject {
 
         let inputFormat = inputNode.outputFormat(forBus: 0)
         guard inputFormat.sampleRate > 0 && inputFormat.channelCount > 0 else {
+            discardPreparedEngine()
             throw DictationError.recordingFailed
         }
 
         let file = try AVAudioFile(forWriting: url, settings: inputFormat.settings)
-        let tapState = AudioTapState(file: file)
+        let tapState = AudioTapState(file: file, requestedAt: requestedAt)
         let tapHandler = Self.makeTapHandler(state: tapState) { [weak self] level in
             Task { @MainActor [weak self] in
                 self?.audioLevel = level
@@ -50,7 +109,13 @@ final class AudioRecorder: ObservableObject {
         )
 
         engine.prepare()
-        try engine.start()
+        do {
+            try engine.start()
+        } catch {
+            inputNode.removeTap(onBus: 0)
+            discardPreparedEngine()
+            throw error
+        }
 
         self.audioEngine = engine
         self.tapState = tapState
@@ -67,8 +132,7 @@ final class AudioRecorder: ObservableObject {
 
         engine.inputNode.removeTap(onBus: 0)
         tapState?.finish()
-        try? engine.inputNode.setVoiceProcessingEnabled(false)
-        engine.stop()
+        releaseEngine(engine)
 
         self.audioEngine = nil
         self.tapState = nil
@@ -78,11 +142,19 @@ final class AudioRecorder: ObservableObject {
         return Recording(url: recordingURL, duration: duration)
     }
 
+    private func releaseEngine(_ engine: AVAudioEngine) {
+        engine.stop()
+        if engine === preparedEngine {
+            engine.prepare()
+        } else {
+            try? engine.inputNode.setVoiceProcessingEnabled(false)
+        }
+    }
+
     private func stopEngine() {
         if let engine = audioEngine {
             engine.inputNode.removeTap(onBus: 0)
-            try? engine.inputNode.setVoiceProcessingEnabled(false)
-            engine.stop()
+            releaseEngine(engine)
         }
         audioEngine = nil
         tapState?.finish()
@@ -104,12 +176,23 @@ final class AudioRecorder: ObservableObject {
 private final class AudioTapState: @unchecked Sendable {
     private let queue = DispatchQueue(label: "org.swiftvoice.audiowrite", qos: .userInitiated)
     private var file: AVAudioFile?
+    private let requestedAt: Date
+    private var loggedFirstBuffer = false
 
-    init(file: AVAudioFile) {
+    init(file: AVAudioFile, requestedAt: Date) {
         self.file = file
+        self.requestedAt = requestedAt
     }
 
     func process(buffer: AVAudioPCMBuffer, updateLevel: @Sendable (Float) -> Void) {
+        if !loggedFirstBuffer {
+            loggedFirstBuffer = true
+            NSLog(
+                "SwiftVoice: first audio %.3fs after hotkey, %d ch",
+                Date().timeIntervalSince(requestedAt),
+                Int(buffer.format.channelCount)
+            )
+        }
         if let channelData = buffer.floatChannelData?[0] {
             let frameLength = Int(buffer.frameLength)
             var sum: Float = 0.0

@@ -75,6 +75,7 @@ private struct GeneralSettingsView: View {
     @State private var loginItemError: String?
     @AppStorage(DictationSettings.insertionModeKey) private var insertionMode = TextInsertionMode.paste.rawValue
     @AppStorage(DictationSettings.soundsKey) private var playSounds = true
+    @AppStorage(DictationSettings.echoCancellationKey) private var echoCancellation = false
 
     var body: some View {
         Form {
@@ -141,6 +142,10 @@ private struct GeneralSettingsView: View {
             }
 
             Section(loc.string("sec_microphone")) {
+                Toggle(loc.string("lbl_echo_cancellation"), isOn: $echoCancellation)
+                Text(loc.string("hint_echo_cancellation"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 Picker(loc.string("lbl_input_device"), selection: $selectedDeviceID) {
                     ForEach(devices, id: \.id) { device in
                         Text(device.name).tag(UInt32(device.id))
