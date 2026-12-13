@@ -52,6 +52,18 @@ enum DictationSettings {
     static let echoCancellationKey = "echoCancellationEnabled"
     static let livePreviewKey = "livePreviewEnabled"
     static let keepLastRecordingKey = "keepLastRecording"
+    static let numbersAsDigitsKey = "numbersAsDigits"
+
+    /// On by default: Russian and Ukrainian numbers spoken as words are written as digits.
+    static var numbersAsDigits: Bool {
+        UserDefaults.standard.object(forKey: numbersAsDigitsKey) == nil
+            ? true
+            : UserDefaults.standard.bool(forKey: numbersAsDigitsKey)
+    }
+
+    static func formatNumbers(_ text: String) -> String {
+        numbersAsDigits ? NumberNormalizer.normalize(text) : text
+    }
 
     /// Off by default: the last dictation is kept on disk only when the user
     /// asks for it to diagnose recognition problems.

@@ -632,7 +632,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let started = Date()
                 let raw = try await recognize(recording.url, dictionary: dictionary)
                 let recognized = Date()
-                let text = await TextCleanup.clean(raw, useAI: DictationSettings.aiCleanupEnabled)
+                // Numbers last: fillers removed by the cleanup no longer split them
+                // ("двадцать ээ пять"), and the AI cleanup sees the words, not "25000".
+                let text = DictationSettings.formatNumbers(
+                    await TextCleanup.clean(raw, useAI: DictationSettings.aiCleanupEnabled)
+                )
                 NSLog(
                     "SwiftVoice: %@ %.2fs audio, recognition %.2fs, cleanup %.2fs",
                     DictationSettings.engine.rawValue,
@@ -686,7 +690,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                       !text.isEmpty
                 else { continue }
                 let live = DictationOverlayManager.shared.liveText
-                live.text = text
+                live.text = DictationSettings.formatNumbers(text)
                 live.isTruncated = audio.isTruncated
             }
         }

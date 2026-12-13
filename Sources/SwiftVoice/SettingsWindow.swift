@@ -361,6 +361,7 @@ private struct RecognitionSettingsView: View {
     @AppStorage(DictationSettings.parakeetModelKey) private var parakeetModel = ParakeetModel.v3.rawValue
     @AppStorage(DictationSettings.languageKey) private var language = RecognitionLanguage.auto.rawValue
     @AppStorage(DictationSettings.aiCleanupKey) private var aiCleanup = false
+    @AppStorage(DictationSettings.numbersAsDigitsKey) private var numbersAsDigits = true
     @State private var parakeetDownloaded = false
 
     private var selectedParakeetModel: ParakeetModel {
@@ -411,6 +412,11 @@ private struct RecognitionSettingsView: View {
                     }
                 }
                 Text(loc.string("hint_recognition_language"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Toggle(loc.string("lbl_numbers_as_digits"), isOn: $numbersAsDigits)
+                Text(loc.string("hint_numbers_as_digits"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
 

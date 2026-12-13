@@ -56,7 +56,9 @@ private final class FileTranscriptionViewModel: ObservableObject {
                 let wavURL = try await AudioFileConverter.convertToWhisperWAV(selectedURL)
                 temporaryURL = wavURL
                 statusText = LocalizationManager.shared.string("file_status_transcribing")
-                result = try await transcriber.transcribe(wavURL, dictionary: [])
+                result = DictationSettings.formatNumbers(
+                    try await transcriber.transcribe(wavURL, dictionary: [])
+                )
                 statusText = LocalizationManager.shared.string("file_status_ready")
             } catch {
                 statusText = ""

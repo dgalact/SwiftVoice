@@ -161,7 +161,9 @@ final class LiveTranscriptionWindowController: NSWindowController {
 
     func append(_ chunk: String) {
         model.rawText = Self.merging(model.rawText, with: chunk)
-        model.text = LiveTextParagraphFormatter.format(model.rawText)
+        // Numbers are formatted after merging: chunks overlap, and the overlap is
+        // found by comparing words, which digits in one chunk would break.
+        model.text = LiveTextParagraphFormatter.format(DictationSettings.formatNumbers(model.rawText))
         _ = model.requestTranslation()
         model.status = LocalizationManager.shared.string("live_listening")
     }
