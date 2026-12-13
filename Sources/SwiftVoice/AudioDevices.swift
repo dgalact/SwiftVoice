@@ -98,7 +98,9 @@ enum AudioDevices {
             mElement: kAudioObjectPropertyElementMain
         )
         var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(id, &address, 0, nil, &size) == noErr else {
+        guard AudioObjectGetPropertyDataSize(id, &address, 0, nil, &size) == noErr,
+              Int(size) >= MemoryLayout<AudioBufferList>.size
+        else {
             return false
         }
 
@@ -143,12 +145,15 @@ enum AudioDevices {
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        var name: CFString = "" as CFString
-        var size = UInt32(MemoryLayout<CFString>.size)
+        // The HAL may return NULL: read into an optional, then take ownership
+        // of the +1 reference it hands out.
+        var name: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
         let status = withUnsafeMutablePointer(to: &name) { pointer in
             AudioObjectGetPropertyData(id, &address, 0, nil, &size, pointer)
         }
-        return status == noErr ? name as String : nil
+        guard status == noErr, let name else { return nil }
+        return name.takeRetainedValue() as String
     }
 }
 

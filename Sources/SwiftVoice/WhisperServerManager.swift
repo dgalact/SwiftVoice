@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 @MainActor
@@ -7,7 +8,7 @@ final class WhisperServerManager {
     private var process: Process?
     private var loadedModelPath: String?
     private var ready = false
-    private let port = 18_000 + Int(ProcessInfo.processInfo.processIdentifier % 10_000)
+    private var port = 0
 
     private init() {}
 
@@ -15,14 +16,35 @@ final class WhisperServerManager {
         try await ensureRunning(modelPath: modelPath)
     }
 
-    func stop() {
-        if let process, process.isRunning {
-            process.terminate()
-            process.waitUntilExit()
-        }
+    /// Stops the server without blocking the main thread: SIGTERM, then
+    /// SIGKILL if it has not exited after 3 s.
+    func stop() async {
+        guard let process = detachProcess() else { return }
+        await Self.terminate(process)
+    }
+
+    /// For app termination, where there is no time to wait.
+    func stopImmediately() {
+        guard let process = detachProcess(), process.isRunning else { return }
+        process.terminate()
+    }
+
+    private func detachProcess() -> Process? {
+        let current = process
         process = nil
         loadedModelPath = nil
         ready = false
+        return current
+    }
+
+    private nonisolated static func terminate(_ process: Process) async {
+        guard process.isRunning else { return }
+        process.terminate()
+        for _ in 0..<30 {
+            try? await Task.sleep(for: .milliseconds(100))
+            if !process.isRunning { return }
+        }
+        kill(process.processIdentifier, SIGKILL)
     }
 
     func transcribe(audioURL: URL, modelPath: String, prompt: String) async throws -> String {
@@ -57,13 +79,17 @@ final class WhisperServerManager {
             try await waitUntilReady(process)
             return
         }
-        stop()
+        await stop()
 
         let serverURL = Bundle.main.bundleURL
             .appendingPathComponent("Contents/MacOS/whisper-server")
         guard FileManager.default.isExecutableFile(atPath: serverURL.path) else {
             throw DictationError.missingConfiguration
         }
+
+        // A port the system just handed out instead of a predictable one, so
+        // another local process is unlikely to be listening there already.
+        port = try Self.freeLoopbackPort()
 
         let process = Process()
         process.executableURL = serverURL
@@ -86,24 +112,52 @@ final class WhisperServerManager {
 
     private func waitUntilReady(_ process: Process) async throws {
         for _ in 0..<600 {
+            // stop() or a restart with another model replaced the process.
+            guard self.process === process else { throw CancellationError() }
             if ready { return }
             if !process.isRunning {
-                stop()
+                await stop()
                 throw DictationError.transcriptionFailed("whisper-server stopped while loading the model")
             }
-            var request = URLRequest(url: endpoint(path: "/"))
+            // /health answers 200 {"status":"ok"} only once the model is
+            // loaded (503 while loading), so a foreign server is not mistaken
+            // for ours by an arbitrary 2xx-4xx reply.
+            var request = URLRequest(url: endpoint(path: "/health"))
             request.timeoutInterval = 0.5
-            if let (_, response) = try? await URLSession.shared.data(for: request),
+            if let (data, response) = try? await URLSession.shared.data(for: request),
                let http = response as? HTTPURLResponse,
-               (200..<500).contains(http.statusCode) {
+               http.statusCode == 200,
+               String(decoding: data, as: UTF8.self).contains("\"ok\""),
+               self.process === process {
                 ready = true
                 return
             }
             try await Task.sleep(for: .milliseconds(100))
         }
 
-        stop()
+        if self.process === process {
+            await stop()
+        }
         throw DictationError.transcriptionFailed("Timed out while loading the Whisper model")
+    }
+
+    private static func freeLoopbackPort() throws -> Int {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw DictationError.transcriptionFailed("socket() failed") }
+        defer { close(fd) }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = 0
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { generic in
+                bind(fd, generic, length) == 0 && getsockname(fd, generic, &length) == 0
+            }
+        }
+        guard bound else { throw DictationError.transcriptionFailed("No free local port for whisper-server") }
+        return Int(UInt16(bigEndian: address.sin_port))
     }
 
     private func endpoint(path: String) -> URL {

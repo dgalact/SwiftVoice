@@ -28,6 +28,11 @@ Audio recording and speech recognition take place entirely on your Mac. SwiftVoi
 
 ## ✨ Features
 
+- **Parakeet engine (default)**: NVIDIA Parakeet TDT 0.6B v3 / Ultra via [FluidAudio](https://github.com/FluidInference/FluidAudio) runs on the Apple Neural Engine and stays loaded between dictations, so a phrase is recognized in tens of milliseconds. 25 European languages including Russian, Ukrainian and English; whisper.cpp stays available as an alternative engine and is still used for system-audio Live Text and file transcription.
+- **Fixed dictation language**: Auto, Russian, Ukrainian or English, to avoid Russian/Ukrainian mix-ups on short phrases.
+- **Clipboard paste insertion**: Text is pasted with ⌘V and your previous clipboard is restored (character typing remains available as an option).
+- **Text cleanup**: Hesitations (um, uh, э) and accidental repeats are removed. Optional AI cleanup with the on-device Apple Intelligence model also drops fillers and fixes punctuation; its output is accepted only if it keeps your words and language, otherwise the original text is used.
+- **Quiet feedback**: Start/stop sounds, and recognition problems are shown in the HUD instead of modal alerts.
 - **Push-to-Talk Dictation**: Hold your hotkey to record audio, release to transcribe and automatically type text into whichever application is currently focused.
 - **Continuous Dictation**: Press a separately configurable hotkey to record hands-free, then press it again or Escape to stop and transcribe.
 - **System Audio Live Text**: Record Mac audio from videos, courses, or media while short pause-aware fragments are transcribed into a floating Live Text window. Stop with the configurable hotkey or Escape to copy the combined result automatically.
@@ -49,7 +54,7 @@ Audio recording and speech recognition take place entirely on your Mac. SwiftVoi
 
 ## 📋 Requirements
 
-- macOS 15.0 (Sequoia) or newer.
+- macOS 27 or newer, Apple Silicon.
 - A Mac with Apple Silicon.
 
 ---
@@ -111,7 +116,7 @@ open "/Applications/SwiftVoice.app"
 ```
 Creates and verifies an arm64 ZIP plus SHA-256 checksum under `release/`.
 
-Published releases are built automatically on GitHub's Apple Silicon macOS 15 runner. Update `CFBundleShortVersionString` in `Resources/Info.plist`, commit and push the change, then push the matching tag (for example, `v1.4.2`). GitHub verifies that the tag and application version match, creates the ZIP and checksum, and publishes the GitHub Release. Ordinary commits never publish a release.
+Published releases are built automatically on GitHub's Apple Silicon Xcode 27 runner. Update `CFBundleShortVersionString` in `Resources/Info.plist`, commit and push the change, then push the matching tag (for example, `v1.4.2`). GitHub verifies that the tag and application version match, creates the ZIP and checksum, and publishes the GitHub Release. Ordinary commits never publish a release.
 
 ### Bootstrap `whisper.cpp`
 ```bash

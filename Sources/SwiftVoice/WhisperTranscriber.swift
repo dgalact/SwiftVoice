@@ -24,7 +24,11 @@ struct WhisperTranscriber {
             && FileManager.default.fileExists(atPath: modelPath)
     }
 
-    func transcribe(_ audioURL: URL, dictionary: [DictionaryEntry]) async throws -> String {
+    func transcribe(
+        _ audioURL: URL,
+        dictionary: [DictionaryEntry],
+        language: RecognitionLanguage = .auto
+    ) async throws -> String {
         guard let executablePath, let modelPath, isConfigured else {
             throw DictationError.missingConfiguration
         }
@@ -38,15 +42,20 @@ struct WhisperTranscriber {
             .appendingPathComponent("swiftvoice-output-\(UUID().uuidString)")
         let outputURL = outputPrefix.appendingPathExtension("txt")
         let errorURL = outputPrefix.appendingPathExtension("log")
+        defer {
+            try? FileManager.default.removeItem(at: outputURL)
+            try? FileManager.default.removeItem(at: errorURL)
+        }
         FileManager.default.createFile(atPath: errorURL.path, contents: nil)
         let errorHandle = try FileHandle(forWritingTo: errorURL)
+        defer { try? errorHandle.close() }
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executablePath)
         var arguments = [
             "-m", modelPath,
             "-f", audioURL.path,
-            "-l", "auto",
+            "-l", language.whisperCode,
             "-otxt",
             "-of", outputPrefix.path,
             "-nt",
@@ -57,25 +66,25 @@ struct WhisperTranscriber {
         }
         process.arguments = arguments
 
-        process.standardOutput = Pipe()
+        // The text goes to the -otxt file; stdout must not be an unread pipe,
+        // which would block whisper-cli once its 64 KB buffer fills.
+        process.standardOutput = FileHandle.nullDevice
         process.standardError = errorHandle
 
-        try process.run()
-        await withCheckedContinuation { continuation in
-            process.terminationHandler = { _ in continuation.resume() }
+        // The handler is set before run() so a fast exit cannot be missed.
+        let (exits, exited) = AsyncStream.makeStream(of: Void.self)
+        process.terminationHandler = { _ in
+            exited.yield()
+            exited.finish()
         }
-        try? errorHandle.close()
+        try process.run()
+        for await _ in exits {}
 
         guard process.terminationStatus == 0 else {
             let details = (try? String(contentsOf: errorURL, encoding: .utf8)) ?? "неизвестная ошибка"
-            try? FileManager.default.removeItem(at: errorURL)
             throw DictationError.transcriptionFailed(details.trimmingCharacters(in: .whitespacesAndNewlines))
         }
 
-        defer {
-            try? FileManager.default.removeItem(at: outputURL)
-            try? FileManager.default.removeItem(at: errorURL)
-        }
         let rawText = try String(contentsOf: outputURL, encoding: .utf8)
         return try prepare(rawText, dictionary: dictionary)
     }
@@ -88,7 +97,7 @@ struct WhisperTranscriber {
         let cleaned = rawText
             .replacingOccurrences(of: #"\[[^\]]+\]"#, with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let text = normalize(cleaned, with: dictionary)
+        let text = Self.normalize(cleaned, with: dictionary)
 
         guard !text.isEmpty else {
             throw DictationError.emptyTranscription
@@ -96,7 +105,7 @@ struct WhisperTranscriber {
         return text
     }
 
-    private func normalize(_ text: String, with dictionary: [DictionaryEntry]) -> String {
+    static func normalize(_ text: String, with dictionary: [DictionaryEntry]) -> String {
         var result = text
         for entry in dictionary where !entry.canonical.isEmpty {
             let variants = ([entry.canonical.lowercased()] + entry.aliases)
@@ -107,7 +116,8 @@ struct WhisperTranscriber {
                 let pattern = #"(?iu)(?<![\p{L}\p{N}])\#(escaped)(?![\p{L}\p{N}])"#
                 result = result.replacingOccurrences(
                     of: pattern,
-                    with: entry.canonical,
+                    // "$100" or "C:\Users" must be inserted literally, not as a template.
+                    with: NSRegularExpression.escapedTemplate(for: entry.canonical),
                     options: .regularExpression
                 )
             }

@@ -31,13 +31,15 @@ ditto -c -k --sequesterRsrc --keepParent "$app_dir" "$archive_path"
   shasum -a 256 "$archive_name" > "$archive_name.sha256"
 )
 
-verification_dir=$(mktemp -d /tmp/swiftvoice-release-verify.XXXXXX)
+verification_dir=$(mktemp -d "${TMPDIR:-/tmp}/swiftvoice-release-verify.XXXXXX")
+trap 'rm -rf "$verification_dir"' EXIT
 ditto -x -k "$archive_path" "$verification_dir"
 verified_app="$verification_dir/SwiftVoice.app"
 codesign --verify --deep --strict "$verified_app"
 "$verified_app/Contents/MacOS/whisper-cli" --help >/dev/null 2>&1
 cmp "$project_dir/LICENSE" "$verified_app/Contents/Resources/Licenses/SwiftVoice-LICENSE.txt"
 cmp "$project_dir/vendor/whisper.cpp/LICENSE" "$verified_app/Contents/Resources/Licenses/whisper.cpp-LICENSE.txt"
+cmp "$project_dir/.build/checkouts/FluidAudio/LICENSE" "$verified_app/Contents/Resources/Licenses/FluidAudio-LICENSE.txt"
 verified_version=$(plutil -extract CFBundleShortVersionString raw "$verified_app/Contents/Info.plist")
 if [[ "$verified_version" != "$version" ]]; then
   echo "Release version mismatch: expected $version, got $verified_version" >&2

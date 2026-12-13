@@ -15,8 +15,11 @@ concurrency:
 jobs:
   release:
     name: Build and publish Apple Silicon release
-    runs-on: macos-15
+    # macOS 27 SDK (Xcode 27) is only on the dedicated xcode-27 image.
+    runs-on: xcode-27
     timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
 
     defaults:
       run:
@@ -71,14 +74,13 @@ jobs:
           otool -l "$cli" | grep -Fq "@executable_path/../Frameworks"
           otool -l "$server" | grep -Fq "@executable_path/../Frameworks"
 
-          if otool -L "$cli" | grep -Eq "/Users/|/opt/homebrew"; then
-            echo "whisper-cli contains a non-portable runtime dependency" >&2
-            exit 1
-          fi
-          if otool -L "$server" | grep -Eq "/Users/|/opt/homebrew"; then
-            echo "whisper-server contains a non-portable runtime dependency" >&2
-            exit 1
-          fi
+          for binary in "$app"/Contents/MacOS/* "$app"/Contents/Frameworks/*.dylib; do
+            if otool -L "$binary" | tail -n +2 | grep -Eq "/Users/|/opt/homebrew|/usr/local/"; then
+              echo "$(basename "$binary") contains a non-portable runtime dependency" >&2
+              otool -L "$binary" >&2
+              exit 1
+            fi
+          done
 
           test -f "$archive"
           (

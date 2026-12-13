@@ -631,9 +631,9 @@ final class LocalizationManager: ObservableObject, @unchecked Sendable {
             "uk": "Запис коротший за 0,5 секунди. Утримуй паузу між увімкненням та вимкненням диктовки."
         ],
         "err_missing_config": [
-            "en": "whisper-cli or model is not selected.",
-            "ru": "Не выбраны whisper-cli или модель.",
-            "uk": "Не обрано whisper-cli або модель."
+            "en": "The recognition model is not downloaded. Open Settings → Recognition.",
+            "ru": "Модель распознавания не загружена. Открой Настройки → Распознавание.",
+            "uk": "Модель розпізнавання не завантажена. Відкрий Налаштування → Розпізнавання."
         ],
         "err_transcription_failed": [
             "en": "whisper-cli failed with error:",
@@ -644,6 +644,116 @@ final class LocalizationManager: ObservableObject, @unchecked Sendable {
             "en": "Model returned no text.",
             "ru": "Модель не вернула текст.",
             "uk": "Модель не повернула текст."
+        ],
+        "lbl_engine": [
+            "en": "Recognition engine",
+            "ru": "Движок распознавания",
+            "uk": "Рушій розпізнавання"
+        ],
+        "lbl_parakeet_model": [
+            "en": "Parakeet model",
+            "ru": "Модель Parakeet",
+            "uk": "Модель Parakeet"
+        ],
+        "hint_parakeet": [
+            "en": "Parakeet runs on the Apple Neural Engine and stays loaded between dictations. Supports 25 European languages including Russian, Ukrainian and English.",
+            "ru": "Parakeet работает на Apple Neural Engine и остаётся загруженным между диктовками. Поддерживает 25 европейских языков, включая русский, украинский и английский.",
+            "uk": "Parakeet працює на Apple Neural Engine і залишається завантаженим між диктуваннями. Підтримує 25 європейських мов, зокрема українську, російську та англійську."
+        ],
+        "hint_whisper_still_used": [
+            "en": "The Whisper model below is still used for system audio Live Text and file transcription.",
+            "ru": "Модель Whisper ниже по-прежнему используется для Live Text системного звука и расшифровки файлов.",
+            "uk": "Модель Whisper нижче й надалі використовується для Live Text системного звуку та розшифрування файлів."
+        ],
+        "sec_whisper_model": [
+            "en": "Whisper model",
+            "ru": "Модель Whisper",
+            "uk": "Модель Whisper"
+        ],
+        "lbl_recognition_language": [
+            "en": "Dictation language",
+            "ru": "Язык диктовки",
+            "uk": "Мова диктування"
+        ],
+        "hint_recognition_language": [
+            "en": "A fixed language prevents Russian/Ukrainian mix-ups on short phrases.",
+            "ru": "Фиксированный язык убирает путаницу русского и украинского на коротких фразах.",
+            "uk": "Фіксована мова прибирає плутанину української та російської на коротких фразах."
+        ],
+        "lbl_insertion_mode": [
+            "en": "Text insertion",
+            "ru": "Вставка текста",
+            "uk": "Вставлення тексту"
+        ],
+        "val_insert_paste": [
+            "en": "Paste (⌘V, clipboard restored)",
+            "ru": "Вставка (⌘V, буфер восстанавливается)",
+            "uk": "Вставлення (⌘V, буфер відновлюється)"
+        ],
+        "val_insert_type": [
+            "en": "Type characters",
+            "ru": "Посимвольный набор",
+            "uk": "Посимвольний набір"
+        ],
+        "lbl_sounds": [
+            "en": "Start and stop sounds",
+            "ru": "Звуки начала и конца записи",
+            "uk": "Звуки початку та кінця запису"
+        ],
+        "lbl_ai_cleanup": [
+            "en": "AI cleanup (Apple Intelligence)",
+            "ru": "AI-очистка (Apple Intelligence)",
+            "uk": "AI-очищення (Apple Intelligence)"
+        ],
+        "hint_ai_cleanup": [
+            "en": "Removes fillers and fixes punctuation with the on-device Apple model. Russian and Ukrainian are not officially supported by Apple: if the model changes words or the language, the original text is kept. Adds about 0.5–1 s.",
+            "ru": "Удаляет слова-паразиты и правит пунктуацию локальной моделью Apple. Русский и украинский Apple официально не поддерживает: если модель меняет слова или язык, остаётся исходный текст. Добавляет около 0,5–1 с.",
+            "uk": "Видаляє слова-паразити та виправляє пунктуацію локальною моделлю Apple. Українську та російську Apple офіційно не підтримує: якщо модель змінює слова або мову, залишається вихідний текст. Додає близько 0,5–1 с."
+        ],
+        "val_ai_unavailable": [
+            "en": "Apple Intelligence is unavailable:",
+            "ru": "Apple Intelligence недоступен:",
+            "uk": "Apple Intelligence недоступний:"
+        ],
+        "lbl_status_loaded": [
+            "en": "Loaded and ready",
+            "ru": "Загружена и готова",
+            "uk": "Завантажена й готова"
+        ],
+        "btn_load_model": [
+            "en": "Load now",
+            "ru": "Загрузить сейчас",
+            "uk": "Завантажити зараз"
+        ],
+        "lbl_echo_cancellation": [
+            "en": "Echo cancellation (slow start)",
+            "ru": "Эхоподавление (медленный старт)",
+            "uk": "Придушення відлуння (повільний старт)"
+        ],
+        "hint_echo_cancellation": [
+            "en": "Cuts music and video playing from the Mac speakers out of the recording, but recording starts 2–4 s after the hotkey.",
+            "ru": "Убирает из записи музыку и видео из динамиков Mac, но запись начинается через 2–4 с после нажатия.",
+            "uk": "Прибирає із запису музику та відео з динаміків Mac, але запис починається через 2–4 с після натискання."
+        ],
+        "lbl_keep_last_recording": [
+            "en": "Keep last recording for diagnostics",
+            "ru": "Сохранять последнюю запись для диагностики",
+            "uk": "Зберігати останній запис для діагностики"
+        ],
+        "hint_keep_last_recording": [
+            "en": "Saves the last dictation as latest.wav in ~/Library/Application Support/SwiftVoice. Off: recordings are deleted right after recognition.",
+            "ru": "Сохраняет последнюю диктовку как latest.wav в ~/Library/Application Support/SwiftVoice. Выключено: записи удаляются сразу после распознавания.",
+            "uk": "Зберігає останню диктовку як latest.wav у ~/Library/Application Support/SwiftVoice. Вимкнено: записи видаляються одразу після розпізнавання."
+        ],
+        "lbl_live_preview": [
+            "en": "Show text while speaking",
+            "ru": "Показывать текст во время речи",
+            "uk": "Показувати текст під час мовлення"
+        ],
+        "hint_live_preview": [
+            "en": "Parakeet only. The preview may differ slightly from the inserted text, which is recognized from the whole recording.",
+            "ru": "Только для Parakeet. Предпросмотр может немного отличаться от вставленного текста: он распознаётся по всей записи.",
+            "uk": "Лише для Parakeet. Попередній перегляд може трохи відрізнятися від вставленого тексту: він розпізнається з усього запису."
         ],
         "err_acc_perm": [
             "en": "Grant SwiftVoice control access in Privacy & Security → Accessibility.",

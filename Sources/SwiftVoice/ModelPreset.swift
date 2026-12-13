@@ -74,7 +74,14 @@ final class ModelDownloader: NSObject, ObservableObject, URLSessionDownloadDeleg
     private var session: URLSession?
     private var downloadTask: URLSessionDownloadTask?
     private var completionHandler: ((URL?) -> Void)?
-    private nonisolated(unsafe) var targetURL: URL?
+    private var targetURL: URL?
+    /// Delegate callbacks (and the multi-GB file move) run here, off the main thread.
+    private let delegateQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        queue.qualityOfService = .userInitiated
+        return queue
+    }()
 
     override private init() {
         super.init()
@@ -95,26 +102,38 @@ final class ModelDownloader: NSObject, ObservableObject, URLSessionDownloadDeleg
         completionHandler = completion
         targetURL = destinationURL
 
-        let config = URLSessionConfiguration.default
-        session = URLSession(configuration: config, delegate: self, delegateQueue: OperationQueue.main)
-        downloadTask = session?.downloadTask(with: remoteURL)
-        downloadTask?.resume()
+        let session = URLSession(configuration: .default, delegate: self, delegateQueue: delegateQueue)
+        self.session = session
+        let task = session.downloadTask(with: remoteURL)
+        // The destination travels with the task: delegate callbacks run off
+        // the main actor and must not read main-actor state.
+        task.taskDescription = destinationURL.path
+        downloadTask = task
+        task.resume()
     }
 
     func cancel() {
-        downloadTask?.cancel()
+        session?.invalidateAndCancel()
         isDownloading = false
         progress = 0.0
         statusText = ""
         finish(with: nil)
     }
 
+    /// Ends the current download and releases its session (a URLSession
+    /// keeps its delegate alive until invalidated).
     private func finish(with url: URL?) {
         let completion = completionHandler
         completionHandler = nil
         downloadTask = nil
         targetURL = nil
+        session?.finishTasksAndInvalidate()
+        session = nil
         completion?(url)
+    }
+
+    private func isCurrent(_ task: URLSessionTask) -> Bool {
+        downloadTask === task
     }
 
     // MARK: - URLSessionDownloadDelegate
@@ -124,33 +143,55 @@ final class ModelDownloader: NSObject, ObservableObject, URLSessionDownloadDeleg
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
-        guard let targetURL = self.targetURL else {
-            Task { @MainActor in
-                self.isDownloading = false
-                self.finish(with: nil)
+        // `location` is deleted when this method returns, so the file is
+        // moved here (off the main thread) to a unique staging name next to
+        // the destination and only put in place if the download is still
+        // the current one.
+        let result: Result<URL, Error>
+        if let http = downloadTask.response as? HTTPURLResponse,
+           !(200..<300).contains(http.statusCode) {
+            result = .failure(ModelDownloadError.httpStatus(http.statusCode))
+        } else if let destination = downloadTask.taskDescription.map(URL.init(fileURLWithPath:)) {
+            let staging = destination.deletingLastPathComponent()
+                .appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString).partial")
+            do {
+                try FileManager.default.createDirectory(
+                    at: destination.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try FileManager.default.moveItem(at: location, to: staging)
+                result = .success(staging)
+            } catch {
+                result = .failure(error)
             }
-            return
+        } else {
+            result = .failure(CocoaError(.fileNoSuchFile))
         }
 
-        do {
-            let parentDir = targetURL.deletingLastPathComponent()
-            try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
-            if FileManager.default.fileExists(atPath: targetURL.path) {
-                try FileManager.default.removeItem(at: targetURL)
+        Task { @MainActor in
+            guard self.isCurrent(downloadTask), let targetURL = self.targetURL else {
+                if case .success(let staging) = result {
+                    try? FileManager.default.removeItem(at: staging)
+                }
+                return
             }
-            try FileManager.default.copyItem(at: location, to: targetURL)
-
-            Task { @MainActor in
+            do {
+                let staging = try result.get()
+                if FileManager.default.fileExists(atPath: targetURL.path) {
+                    _ = try FileManager.default.replaceItemAt(targetURL, withItemAt: staging)
+                } else {
+                    try FileManager.default.moveItem(at: staging, to: targetURL)
+                }
                 self.isDownloading = false
                 self.progress = 1.0
                 self.statusText = "100%"
                 self.finish(with: targetURL)
-            }
-        } catch {
-            let errMessage = error.localizedDescription
-            Task { @MainActor in
+            } catch {
+                if case .success(let staging) = result {
+                    try? FileManager.default.removeItem(at: staging)
+                }
                 self.isDownloading = false
-                self.errorMessage = errMessage
+                self.errorMessage = error.localizedDescription
                 self.finish(with: nil)
             }
         }
@@ -164,6 +205,7 @@ final class ModelDownloader: NSObject, ObservableObject, URLSessionDownloadDeleg
         totalBytesExpectedToWrite: Int64
     ) {
         Task { @MainActor in
+            guard self.isCurrent(downloadTask) else { return }
             if totalBytesExpectedToWrite > 0 {
                 let pct = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
                 self.progress = pct
@@ -182,14 +224,25 @@ final class ModelDownloader: NSObject, ObservableObject, URLSessionDownloadDeleg
         task: URLSessionTask,
         didCompleteWithError error: Error?
     ) {
-        if let error {
-            Task { @MainActor in
-                if (error as NSError).code != NSURLErrorCancelled {
-                    self.errorMessage = error.localizedDescription
-                }
-                self.isDownloading = false
-                self.finish(with: nil)
+        guard let error else { return }
+        Task { @MainActor in
+            guard self.isCurrent(task) else { return }
+            if (error as NSError).code != NSURLErrorCancelled {
+                self.errorMessage = error.localizedDescription
             }
+            self.isDownloading = false
+            self.finish(with: nil)
+        }
+    }
+}
+
+enum ModelDownloadError: LocalizedError {
+    case httpStatus(Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .httpStatus(let code):
+            return "Model download failed: HTTP \(code)"
         }
     }
 }
