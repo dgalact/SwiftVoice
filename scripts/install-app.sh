@@ -28,4 +28,12 @@ fi
 
 ditto "$source_app" "$installed_app"
 codesign --verify --deep --strict "$installed_app"
+
+# Keep a single copy: the build output in dist/ would otherwise show up in
+# Spotlight, Launchpad and "Open With" next to the installed app.
+lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+if [[ -x "$lsregister" ]]; then
+  "$lsregister" -u "$source_app" >/dev/null 2>&1 || true
+fi
+rm -rf "$source_app"
 echo "$installed_app"
