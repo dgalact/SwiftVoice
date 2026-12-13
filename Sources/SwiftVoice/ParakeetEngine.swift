@@ -147,9 +147,14 @@ final class ParakeetEngine: ObservableObject {
             vocabularySignature = terms
         }
 
+        let samples = try await Task.detached(priority: .userInitiated) {
+            try MonoAudioLoader.load16kMono(audioURL)
+        }.value
+        guard !samples.isEmpty else { throw DictationError.emptyTranscription }
+
         var state = TdtDecoderState.make()
         let result = try await manager.transcribe(
-            audioURL,
+            samples,
             decoderState: &state,
             language: language.fluidLanguage
         )
