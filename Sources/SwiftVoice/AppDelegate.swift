@@ -467,7 +467,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         guard let recording = recorder.stop() else {
+            recordingMode = nil
             DictationOverlayManager.shared.hide()
+            finishTranscriptionUI()
             return
         }
         DictationSounds.playStop()

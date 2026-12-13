@@ -16,6 +16,8 @@ final class AudioRecorder: ObservableObject {
     private var preparedEngine: AVAudioEngine?
     private var preparedDeviceID: UInt32?
     private var configurationObserver: NSObjectProtocol?
+    /// Set when the device configuration changed during a recording.
+    private var preparedEngineIsStale = false
 
     /// Builds the input engine ahead of the first dictation.
     func prewarm() {
@@ -31,7 +33,8 @@ final class AudioRecorder: ObservableObject {
 
     private func reusableEngine() throws -> AVAudioEngine {
         let deviceID = AudioDevices.defaultInputDevice().map { UInt32($0.id) }
-        if let preparedEngine, preparedDeviceID == deviceID {
+        if let preparedEngine, preparedDeviceID == deviceID, !preparedEngineIsStale,
+           Self.formatMatchesHardware(preparedEngine) {
             return preparedEngine
         }
         discardPreparedEngine()
@@ -46,8 +49,13 @@ final class AudioRecorder: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, !self.isRecording else { return }
-                self.discardPreparedEngine()
+                guard let self else { return }
+                if self.isRecording {
+                    // Rebuilt once the current recording is stopped.
+                    self.preparedEngineIsStale = true
+                } else {
+                    self.discardPreparedEngine()
+                }
             }
         }
         return engine
@@ -61,6 +69,18 @@ final class AudioRecorder: ObservableObject {
         preparedEngine?.stop()
         preparedEngine = nil
         preparedDeviceID = nil
+        preparedEngineIsStale = false
+    }
+
+    /// A prepared engine whose input format no longer matches the hardware
+    /// (for example AirPods switching to the headset profile) must not be reused:
+    /// installing a tap with a stale format raises an Objective-C exception.
+    private static func formatMatchesHardware(_ engine: AVAudioEngine) -> Bool {
+        let hardware = engine.inputNode.inputFormat(forBus: 0)
+        let output = engine.inputNode.outputFormat(forBus: 0)
+        return hardware.sampleRate > 0
+            && hardware.sampleRate == output.sampleRate
+            && hardware.channelCount == output.channelCount
     }
 
     func start() throws {
@@ -124,28 +144,40 @@ final class AudioRecorder: ObservableObject {
         self.isRecording = true
     }
 
+    /// Always ends the recording, even when the system already stopped the
+    /// engine (device change mid-dictation); what was captured is returned.
     func stop() -> Recording? {
-        guard isRecording, let engine = audioEngine, engine.isRunning else { return nil }
+        guard isRecording else { return nil }
 
         isRecording = false
         let duration = startTime.map { Date().timeIntervalSince($0) } ?? 0
 
-        engine.inputNode.removeTap(onBus: 0)
-        tapState?.finish()
-        releaseEngine(engine)
+        if let engine = audioEngine {
+            engine.inputNode.removeTap(onBus: 0)
+            tapState?.finish()
+            releaseEngine(engine)
+        } else {
+            tapState?.finish()
+        }
 
         self.audioEngine = nil
         self.tapState = nil
         self.audioLevel = 0.0
 
         guard let recordingURL else { return nil }
+        self.recordingURL = nil
         return Recording(url: recordingURL, duration: duration)
     }
 
     private func releaseEngine(_ engine: AVAudioEngine) {
+        let wasRunning = engine.isRunning
         engine.stop()
         if engine === preparedEngine {
-            engine.prepare()
+            if wasRunning && !preparedEngineIsStale {
+                engine.prepare()
+            } else {
+                discardPreparedEngine()
+            }
         } else {
             try? engine.inputNode.setVoiceProcessingEnabled(false)
         }
@@ -212,8 +244,9 @@ private final class AudioTapState: @unchecked Sendable {
     }
 
     func finish() {
-        queue.sync {}
-        file = nil
+        // Runs on the writer queue so in-flight writes finish and no block
+        // reads `file` while it is released.
+        queue.sync { file = nil }
     }
 }
 

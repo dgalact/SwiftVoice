@@ -44,7 +44,13 @@ final class ParakeetEngine: ObservableObject {
     private var manager: AsrManager?
     private var loadingTask: Task<AsrManager, Error>?
     private var loadingModel: ParakeetModel?
+    /// Identifies the current load; results of superseded loads are discarded.
+    private var loadID = UUID()
     private var vocabularySignature: [String] = []
+    /// Transcriptions in flight per manager; such a manager is cleaned up only
+    /// after its last transcription finishes.
+    private var activeTranscriptions: [ObjectIdentifier: Int] = [:]
+    private var managersAwaitingCleanup: [ObjectIdentifier: AsrManager] = [:]
 
     private init() {}
 
@@ -63,11 +69,11 @@ final class ParakeetEngine: ObservableObject {
         }
 
         unload()
+        let id = UUID()
+        loadID = id
         let needsDownload = !model.isDownloaded
-        if needsDownload {
-            isDownloading = true
-            downloadProgress = 0
-        }
+        isDownloading = needsDownload
+        downloadProgress = 0
         errorMessage = nil
         loadingModel = model
 
@@ -76,7 +82,9 @@ final class ParakeetEngine: ObservableObject {
                 version: model.version,
                 progressHandler: { progress in
                     Task { @MainActor in
-                        ParakeetEngine.shared.downloadProgress = progress.fractionCompleted
+                        let engine = ParakeetEngine.shared
+                        guard engine.loadID == id else { return }
+                        engine.downloadProgress = progress.fractionCompleted
                     }
                 }
             )
@@ -88,22 +96,27 @@ final class ParakeetEngine: ObservableObject {
 
         do {
             let manager = try await task.value
-            if loadingModel == model {
-                self.manager = manager
-                self.loadedModel = model
-                self.vocabularySignature = []
-                self.loadingTask = nil
-                self.loadingModel = nil
+            guard loadID == id else {
+                // Superseded by another model or unloaded while loading.
+                await manager.cleanup()
+                throw CancellationError()
             }
+            self.manager = manager
+            self.loadedModel = model
+            self.vocabularySignature = []
+            self.loadingTask = nil
+            self.loadingModel = nil
             isDownloading = false
             return manager
         } catch {
-            if loadingModel == model {
+            if loadID == id {
                 loadingTask = nil
                 loadingModel = nil
+                isDownloading = false
+                if !(error is CancellationError) {
+                    errorMessage = error.localizedDescription
+                }
             }
-            isDownloading = false
-            errorMessage = error.localizedDescription
             throw error
         }
     }
@@ -115,15 +128,26 @@ final class ParakeetEngine: ObservableObject {
     }
 
     func unload() {
+        loadID = UUID()
         loadingTask?.cancel()
         loadingTask = nil
         loadingModel = nil
+        isDownloading = false
         if let manager {
-            Task { await manager.cleanup() }
+            cleanUpWhenIdle(manager)
         }
         manager = nil
         loadedModel = nil
         vocabularySignature = []
+    }
+
+    private func cleanUpWhenIdle(_ manager: AsrManager) {
+        let key = ObjectIdentifier(manager)
+        if activeTranscriptions[key, default: 0] > 0 {
+            managersAwaitingCleanup[key] = manager
+        } else {
+            Task { await manager.cleanup() }
+        }
     }
 
     func transcribe(
@@ -135,16 +159,26 @@ final class ParakeetEngine: ObservableObject {
             throw DictationError.missingConfiguration
         }
         let manager = try await prepare()
+        let key = ObjectIdentifier(manager)
+        activeTranscriptions[key, default: 0] += 1
+        defer {
+            activeTranscriptions[key, default: 1] -= 1
+            if activeTranscriptions[key] == 0 {
+                activeTranscriptions[key] = nil
+                if let pending = managersAwaitingCleanup.removeValue(forKey: key) {
+                    Task { await pending.cleanup() }
+                }
+            }
+        }
 
-        let terms = dictionary
-            .map(\.canonical)
-            .filter { !$0.isEmpty }
-        if terms != vocabularySignature {
-            let vocabulary = dictionary
-                .filter { !$0.canonical.isEmpty }
-                .map { CustomVocabularyTerm(text: $0.canonical, aliases: $0.aliases.isEmpty ? nil : $0.aliases) }
+        let entries = dictionary.filter { !$0.canonical.isEmpty }
+        let signature = entries.map { ([$0.canonical] + $0.aliases).joined(separator: "\u{1F}") }
+        if signature != vocabularySignature, manager === self.manager {
+            let vocabulary = entries.map {
+                CustomVocabularyTerm(text: $0.canonical, aliases: $0.aliases.isEmpty ? nil : $0.aliases)
+            }
             await manager.setCustomVocabulary(vocabulary)
-            vocabularySignature = terms
+            vocabularySignature = signature
         }
 
         let samples = try await Task.detached(priority: .userInitiated) {

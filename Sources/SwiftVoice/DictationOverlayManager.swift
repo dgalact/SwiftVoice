@@ -22,13 +22,21 @@ final class DictationOverlayManager {
     private init() {}
 
     func showRecording(recorder: AudioRecorder) {
-        guard isEnabled else { return }
+        guard isEnabled else {
+            // Do not leave an earlier notice on screen during a new dictation.
+            hide()
+            return
+        }
         panelWidth = 220
         presentView(AnyView(DictationOverlayView(recorder: recorder, state: .recording)))
     }
 
     func showTranscribing(recorder: AudioRecorder) {
-        guard isEnabled else { return }
+        guard isEnabled else {
+            // Do not leave an earlier notice on screen during a new dictation.
+            hide()
+            return
+        }
         panelWidth = 220
         presentView(AnyView(DictationOverlayView(recorder: recorder, state: .transcribing)))
     }
@@ -107,7 +115,7 @@ final class DictationOverlayManager {
     }
 
     private func updatePanelPosition() {
-        guard let panel, let screen = NSScreen.main else { return }
+        guard let panel, let screen = NSScreen.main ?? NSScreen.screens.first else { return }
         let screenFrame = screen.visibleFrame
         let panelHeight: CGFloat = panelWidth > 220 ? 64 : 44
         let x = screenFrame.midX - (panelWidth / 2)

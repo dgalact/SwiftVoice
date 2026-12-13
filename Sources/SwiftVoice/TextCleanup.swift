@@ -57,10 +57,29 @@ enum TextCleanup {
 
     // MARK: - Rule-based pass
 
+    /// Only unambiguous hesitation sounds: no real words such as "ее" (её),
+    /// "ем" (to eat), "мм" (millimetres) or "е".
     private static let hesitations: Set<String> = [
-        "э", "ээ", "эээ", "эм", "эмм", "ммм", "мм", "хм", "е", "ее", "еее", "ем",
-        "um", "umm", "uh", "uhh", "erm", "hmm", "mm", "eh"
+        "э", "ээ", "эээ", "эм", "эмм", "ммм", "хм", "еее",
+        "um", "umm", "uh", "uhh", "erm", "hmm"
     ]
+
+    /// Words the LLM may delete: hesitations plus filler words.
+    private static let removableWords: Set<String> = hesitations.union([
+        "ну", "короче", "типа", "вот", "значит", "блин",
+        "коротше", "типу", "значить", "ось", "от", "е",
+        "basically", "literally", "like"
+    ])
+
+    /// Multi-word fillers the LLM may delete as a whole.
+    private static let removablePhrases: Set<[String]> = [
+        ["как", "бы"], ["в", "общем"], ["так", "сказать"], ["в", "принципе"],
+        ["як", "би"], ["так", "би", "мовити"], ["you", "know"], ["i", "mean"], ["sort", "of"], ["kind", "of"]
+    ]
+
+    /// Symbols that change meaning in technical text (negative numbers,
+    /// operators, shell syntax); their counts must not change.
+    private static let protectedSymbols = Set("-+=<>/\\|`~$%&*#@^_[]{};")
 
     static func ruleBased(_ text: String) -> String {
         let tokens = text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
@@ -112,18 +131,60 @@ enum TextCleanup {
         words(text).count
     }
 
-    /// True when `edited` is `original` with words only removed (order kept),
-    /// and at least half of the words survived.
+    /// True when `edited` differs from `original` only by punctuation, case
+    /// and deletion of filler words or immediate repeats. Negations and other
+    /// content words can never be dropped, words are never replaced, and
+    /// meaningful symbols and line breaks are never added or removed.
     static func isSafeEdit(original: String, edited: String) -> Bool {
+        guard symbolsPreserved(original: original, edited: edited) else { return false }
         let source = words(original)
         let target = words(edited)
-        guard !target.isEmpty, target.count * 2 >= source.count else { return false }
-        var index = source.startIndex
+        guard !target.isEmpty else { return false }
+
+        var index = 0
         for word in target {
-            guard let found = source[index...].firstIndex(of: word) else { return false }
-            index = source.index(after: found)
+            guard let found = source[index...].firstIndex(of: word),
+                  isRemovable(source, from: index, to: found)
+            else { return false }
+            index = found + 1
+        }
+        return isRemovable(source, from: index, to: source.count)
+    }
+
+    /// Whether every word in `source[from..<to]` may be deleted.
+    private static func isRemovable(_ source: [String], from: Int, to: Int) -> Bool {
+        var i = from
+        while i < to {
+            if i + 3 <= to, removablePhrases.contains(Array(source[i..<(i + 3)])) {
+                i += 3
+            } else if i + 2 <= to, removablePhrases.contains(Array(source[i..<(i + 2)])) {
+                i += 2
+            } else if removableWords.contains(source[i]) {
+                i += 1
+            } else if i + 1 < source.count, source[i] == source[i + 1] {
+                // Accidental repeat: the next copy stays.
+                i += 1
+            } else if i > 0, source[i] == source[i - 1] {
+                i += 1
+            } else {
+                return false
+            }
         }
         return true
+    }
+
+    private static func symbolsPreserved(original: String, edited: String) -> Bool {
+        if edited.contains(where: \.isNewline), !original.contains(where: \.isNewline) {
+            return false
+        }
+        func counts(_ text: String) -> [Character: Int] {
+            var result: [Character: Int] = [:]
+            for character in text where protectedSymbols.contains(character) {
+                result[character, default: 0] += 1
+            }
+            return result
+        }
+        return counts(original) == counts(edited)
     }
 }
 
@@ -173,22 +234,30 @@ private final class AICleaner {
         warmSession = nil
         defer { prewarm() }
 
-        let prompt = "<dictation>\(text)</dictation>"
-        let result: String? = await withTaskGroup(of: String?.self) { group in
-            group.addTask {
+        // Dictated text must not be able to close the tag and inject instructions.
+        let sanitized = text
+            .replacingOccurrences(of: "<", with: " ")
+            .replacingOccurrences(of: ">", with: " ")
+        let prompt = "<dictation>\(sanitized)</dictation>"
+
+        // Race the request against a timer without waiting for the request to
+        // honour cancellation: the caller gets nil after 4 s regardless.
+        let gate = ResumeGate()
+        let result: String? = await withCheckedContinuation { continuation in
+            let request = Task { @MainActor in
                 let response = try? await session.respond(
                     to: prompt,
                     options: GenerationOptions(sampling: .greedy)
                 )
-                return response?.content
+                if gate.claim() { continuation.resume(returning: response?.content) }
             }
-            group.addTask {
+            Task { @MainActor in
                 try? await Task.sleep(for: .seconds(4))
-                return nil
+                if gate.claim() {
+                    request.cancel()
+                    continuation.resume(returning: nil)
+                }
             }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
         }
 
         guard let cleaned = result?
@@ -198,6 +267,17 @@ private final class AICleaner {
             !cleaned.isEmpty
         else { return nil }
         return cleaned
+    }
+}
+
+@MainActor
+private final class ResumeGate {
+    private var claimed = false
+
+    func claim() -> Bool {
+        guard !claimed else { return false }
+        claimed = true
+        return true
     }
 }
 #endif
